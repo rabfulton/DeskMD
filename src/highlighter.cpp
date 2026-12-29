@@ -465,42 +465,42 @@ void MarkdownHighlighter::setInlineCodeColor(const QColor &color) {
 void MarkdownHighlighter::setTextColor(const QColor &color) {
     if (color == m_textColor) return;
     m_textColor = color;
-    if (m_renderMermaid) scheduleRehighlight();
+    if (m_mermaidRenderer != QLatin1String("off")) scheduleRehighlight();
     emit paletteChanged();
 }
 
 void MarkdownHighlighter::setSurfaceColor(const QColor &color) {
     if (color == m_surfaceColor) return;
     m_surfaceColor = color;
-    if (m_renderMermaid) scheduleRehighlight();
+    if (m_mermaidRenderer != QLatin1String("off")) scheduleRehighlight();
     emit paletteChanged();
 }
 
 void MarkdownHighlighter::setEditorBackground(const QColor &color) {
     if (color == m_editorBackground) return;
     m_editorBackground = color;
-    if (m_renderMermaid) scheduleRehighlight();
+    if (m_mermaidRenderer != QLatin1String("off")) scheduleRehighlight();
     emit paletteChanged();
 }
 
 void MarkdownHighlighter::setWindowBackground(const QColor &color) {
     if (color == m_windowBackground) return;
     m_windowBackground = color;
-    if (m_renderMermaid) scheduleRehighlight();
+    if (m_mermaidRenderer != QLatin1String("off")) scheduleRehighlight();
     emit paletteChanged();
 }
 
 void MarkdownHighlighter::setCodeBorderColor(const QColor &color) {
     if (color == m_codeBorderColor) return;
     m_codeBorderColor = color;
-    if (m_renderMermaid) scheduleRehighlight();
+    if (m_mermaidRenderer != QLatin1String("off")) scheduleRehighlight();
     emit paletteChanged();
 }
 
 void MarkdownHighlighter::setFontFamily(const QString &family) {
     if (family == m_fontFamily) return;
     m_fontFamily = family;
-    if (m_renderMermaid) scheduleRehighlight();
+    if (m_mermaidRenderer != QLatin1String("off")) scheduleRehighlight();
     emit paletteChanged();
 }
 
@@ -578,10 +578,12 @@ void MarkdownHighlighter::setLoadRemoteImages(bool enabled) {
     }
 }
 
-void MarkdownHighlighter::setRenderMermaid(bool enabled) {
-    if (enabled == m_renderMermaid) return;
-    m_renderMermaid = enabled;
-    if (!enabled) m_mermaid.cancelPending();
+void MarkdownHighlighter::setMermaidRenderer(const QString &renderer) {
+    const QString normalized = (renderer == QLatin1String("mmdr") || renderer == QLatin1String("mmdc"))
+        ? renderer : QStringLiteral("off");
+    if (normalized == m_mermaidRenderer) return;
+    m_mermaidRenderer = normalized;
+    m_mermaid.cancelPending();
     emit layoutChanged();
     if (document() && document()->characterCount() > 1) {
         rehighlight();
@@ -1677,7 +1679,7 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
         } else {
             setCurrentBlockState((length << 2) | type);
             info->language = match.captured(2).trimmed().toLower();
-            if (m_renderMermaid && info->language == QLatin1String("mermaid")) {
+            if (m_mermaidRenderer != QLatin1String("off") && info->language == QLatin1String("mermaid")) {
                 // Scan forward for the matching closing fence to collect diagram source.
                 QStringList bodyLines;
                 QTextBlock endBlock;
@@ -1706,7 +1708,7 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
                         && cursorBlock.blockNumber() >= startNum
                         && cursorBlock.blockNumber() <= endNum;
                     if (!mermaidActive) {
-                        const auto resolved = m_mermaid.resolve(mermaidSource, mermaidPalette(), true);
+                        const auto resolved = m_mermaid.resolve(mermaidSource, mermaidPalette(), m_mermaidRenderer);
                         if (resolved.valid && resolved.naturalSize.isValid()) {
                             const int availWidth = qMax(140, m_editorWidth - 32);
                             const double natW = resolved.naturalSize.width();

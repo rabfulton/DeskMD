@@ -6,9 +6,18 @@ Dialog {
     id: root
     required property var theme
     property string mermaidPath: ""
+    readonly property var mermaidRenderers: [
+        { id: "off",  name: "Off (show as code)" },
+        { id: "mmdr", name: "mmdr (Fast native Rust)" },
+        { id: "mmdc", name: "mmdc (Mermaid CLI / Chromium)" }
+    ]
     signal browseNotesFolderRequested()
 
-    onOpened: mermaidPath = Settings.mermaidRendererPath()
+    function refreshMermaidStatus() {
+        mermaidPath = Settings.mermaidRendererPath(Settings.mermaidRenderer)
+    }
+
+    onOpened: refreshMermaidStatus()
 
     title: "DeskMD Settings"
     modal: true
@@ -180,6 +189,44 @@ Dialog {
                 editable: true
                 onValueModified: Settings.fontSize = value
             }
+
+            Text {
+                text: "Mermaid Diagrams"
+                color: root.theme.text
+                font.pixelSize: 13
+            }
+            ComboBox {
+                id: mermaidBox
+                Layout.fillWidth: true
+                model: root.mermaidRenderers
+                textRole: "name"
+                currentIndex: {
+                    for (let i = 0; i < root.mermaidRenderers.length; ++i) {
+                        if (root.mermaidRenderers[i].id === Settings.mermaidRenderer) return i
+                    }
+                    return 0
+                }
+                onActivated: function(index) {
+                    if (index >= 0 && index < root.mermaidRenderers.length) {
+                        Settings.mermaidRenderer = root.mermaidRenderers[index].id
+                        root.refreshMermaidStatus()
+                    }
+                }
+            }
+
+            Item { visible: Settings.mermaidRenderer !== "off"; Layout.preferredWidth: 1 }
+            Text {
+                visible: Settings.mermaidRenderer !== "off"
+                Layout.fillWidth: true
+                elide: Text.ElideMiddle
+                color: root.mermaidPath !== "" ? root.theme.secondary : root.theme.urgent
+                font.pixelSize: 11
+                text: root.mermaidPath !== ""
+                    ? "Detected: " + root.mermaidPath
+                    : Settings.mermaidRenderer === "mmdc"
+                    ? "mmdc not found in PATH — install mermaid-cli"
+                    : "mmdr not found in PATH — install mermaid-rs-renderer"
+            }
         }
 
         // Toggles
@@ -199,28 +246,6 @@ Dialog {
             text: "Load remote images (http/https) inside notes"
             checked: Settings.loadRemoteImages
             onToggled: Settings.loadRemoteImages = checked
-        }
-
-        ColumnLayout {
-            Layout.fillWidth: true
-            spacing: 2
-
-            CheckBox {
-                text: "Render Mermaid diagrams (uses local mmdr)"
-                checked: Settings.renderMermaid
-                onToggled: Settings.renderMermaid = checked
-            }
-
-            Text {
-                Layout.fillWidth: true
-                Layout.leftMargin: 28
-                elide: Text.ElideMiddle
-                color: root.theme.secondary
-                font.pixelSize: 11
-                text: root.mermaidPath !== ""
-                    ? "Detected: " + root.mermaidPath
-                    : "mmdr not found in PATH — install mermaid-rs-renderer to render diagrams"
-            }
         }
 
         CheckBox {

@@ -405,7 +405,7 @@ Rectangle {
                             cursorPosition: editor.cursorPosition
                             editorWidth: Math.round(editor.width)
                             loadRemoteImages: Settings.loadRemoteImages
-                            renderMermaid: Settings.renderMermaid
+                            mermaidRenderer: Settings.mermaidRenderer
                             rawMode: Notes.currentRawMode
                             darkTheme: root.theme.isDark
                             accent: root.theme.accent
@@ -732,7 +732,7 @@ Rectangle {
                                         color: "#ffffff"
                                         font.pixelSize: 11
                                         text: imageFrame.modelData.isDiagram
-                                            ? "Click to edit diagram · Ctrl+Click to open SVG"
+                                            ? "Click to edit diagram · Ctrl+Click to open"
                                             : imageFrame.modelData.href !== ""
                                             ? "Click to edit · Ctrl+Click to open link"
                                             : "Click to edit · Ctrl+Click to open image"

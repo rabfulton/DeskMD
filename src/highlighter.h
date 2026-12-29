@@ -33,7 +33,7 @@ class MarkdownHighlighter : public QSyntaxHighlighter {
     Q_PROPERTY(int editorWidth READ editorWidth WRITE setEditorWidth NOTIFY layoutChanged)
     Q_PROPERTY(QString documentDirectory READ documentDirectory WRITE setDocumentDirectory NOTIFY layoutChanged)
     Q_PROPERTY(bool loadRemoteImages READ loadRemoteImages WRITE setLoadRemoteImages NOTIFY layoutChanged)
-    Q_PROPERTY(bool renderMermaid READ renderMermaid WRITE setRenderMermaid NOTIFY layoutChanged)
+    Q_PROPERTY(QString mermaidRenderer READ mermaidRenderer WRITE setMermaidRenderer NOTIFY layoutChanged)
     Q_PROPERTY(bool rawMode READ rawMode WRITE setRawMode NOTIFY rawModeChanged)
     Q_PROPERTY(bool darkTheme READ darkTheme WRITE setDarkTheme NOTIFY paletteChanged)
     Q_PROPERTY(QVariantList decorations READ decorations NOTIFY decorationsChanged)
@@ -98,8 +98,8 @@ public:
     bool loadRemoteImages() const { return m_loadRemoteImages; }
     void setLoadRemoteImages(bool enabled);
 
-    bool renderMermaid() const { return m_renderMermaid; }
-    void setRenderMermaid(bool enabled);
+    QString mermaidRenderer() const { return m_mermaidRenderer; }
+    void setMermaidRenderer(const QString &renderer);
 
     bool rawMode() const { return m_rawMode; }
     void setRawMode(bool enabled);
@@ -222,7 +222,7 @@ private:
     int m_editorWidth = 720;
     QString m_documentDirectory;
     bool m_loadRemoteImages = false;
-    bool m_renderMermaid = false;
+    QString m_mermaidRenderer = QStringLiteral("off");
     bool m_rawMode = false;
     bool m_darkTheme = true;
     QVariantList m_headingColors;

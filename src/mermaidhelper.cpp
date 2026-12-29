@@ -15,8 +15,11 @@
 
 namespace {
 constexpr int kMaxCacheEntries = 128;
-constexpr int kMaxInflight = 4;
-constexpr int kRenderTimeoutMs = 8000;
+constexpr int kMaxInflightMmdr = 4;
+constexpr int kMaxInflightMmdc = 2;
+constexpr int kRenderTimeoutMmdrMs = 8000;
+constexpr int kRenderTimeoutMmdcMs = 20000;
+constexpr int kMmdcScale = 2;
 constexpr qint64 kMaxSvgBytes = 8 * 1024 * 1024;
 
 // Qt6Svg ignores x/y/dx/dy repositioning on <tspan> children inside <text>,
@@ -189,8 +192,13 @@ QSize MermaidHelper::readSvgSize(const QString &svgPath) {
     return (sz.isValid() && !sz.isEmpty()) ? sz : QSize();
 }
 
-QString MermaidHelper::ensureThemeConfig(const ThemePalette &palette, QString *outThemeHash) {
+QString MermaidHelper::ensureThemeConfig(const ThemePalette &palette, const QString &renderer, QString *outThemeHash) {
+    const bool isMmdc = (renderer == QLatin1String("mmdc"));
+
     QJsonObject vars;
+    if (isMmdc) {
+        vars.insert(QStringLiteral("darkMode"), palette.dark);
+    }
     if (palette.background.isValid()) {
         vars.insert(QStringLiteral("background"), palette.background.name());
         vars.insert(QStringLiteral("edgeLabelBackground"), palette.background.name());
@@ -228,15 +236,24 @@ QString MermaidHelper::ensureThemeConfig(const ThemePalette &palette, QString *o
     if (!palette.fontFamily.isEmpty()) {
         vars.insert(QStringLiteral("fontFamily"), palette.fontFamily + QStringLiteral(", sans-serif"));
     }
-    vars.insert(QStringLiteral("fontSize"), qBound(10, palette.fontSize, 24));
+    const int fontPx = qBound(10, palette.fontSize, 24);
+    if (isMmdc) {
+        vars.insert(QStringLiteral("fontSize"), QString::number(fontPx) + QStringLiteral("px"));
+    } else {
+        vars.insert(QStringLiteral("fontSize"), fontPx);
+    }
 
     QJsonObject root;
+    if (isMmdc) {
+        root.insert(QStringLiteral("theme"), QStringLiteral("base"));
+        root.insert(QStringLiteral("securityLevel"), QStringLiteral("strict"));
+    }
     root.insert(QStringLiteral("themeVariables"), vars);
     const QByteArray jsonBytes = QJsonDocument(root).toJson(QJsonDocument::Compact);
 
     const QString themeHash = QString::fromLatin1(
         QCryptographicHash::hash(
-            (palette.dark ? QByteArrayLiteral("dark:") : QByteArrayLiteral("light:")) + jsonBytes,
+            renderer.toUtf8() + (palette.dark ? QByteArrayLiteral(":dark:") : QByteArrayLiteral(":light:")) + jsonBytes,
             QCryptographicHash::Sha256).toHex().left(16));
     if (outThemeHash) *outThemeHash = themeHash;
 
@@ -255,42 +272,59 @@ QString MermaidHelper::ensureThemeConfig(const ThemePalette &palette, QString *o
     return cfgPath;
 }
 
-void MermaidHelper::startRender(const QString &cacheKey, const QString &source, const ThemePalette &palette, const QString &configPath) {
+void MermaidHelper::startRender(const QString &cacheKey, const QString &renderer, const QString &executable,
+                                const QString &source, const ThemePalette &palette, const QString &configPath) {
+    const bool isMmdc = (renderer == QLatin1String("mmdc"));
+    const int maxInflight = isMmdc ? kMaxInflightMmdc : kMaxInflightMmdr;
     if (m_inflight.contains(cacheKey) || m_cache.contains(cacheKey) || m_failed.contains(cacheKey)) return;
-    if (m_inflight.size() >= kMaxInflight) return;
+    if (m_inflight.size() >= maxInflight) return;
     if (m_cache.size() >= kMaxCacheEntries) {
         for (const auto &entry : m_cache) QFile::remove(entry.localPath);
         m_cache.clear();
     }
-    if (!m_cacheDir || !m_cacheDir->isValid() || m_executable.isEmpty()) return;
+    if (!m_cacheDir || !m_cacheDir->isValid() || executable.isEmpty()) return;
 
-    const QString outPath = m_cacheDir->filePath(cacheKey + QStringLiteral(".svg"));
-    const QString tmpPath = m_cacheDir->filePath(cacheKey + QStringLiteral(".tmp.svg"));
+    const QString ext = isMmdc ? QStringLiteral(".png") : QStringLiteral(".svg");
+    const QString outPath = m_cacheDir->filePath(cacheKey + ext);
+    const QString tmpPath = m_cacheDir->filePath(cacheKey + QStringLiteral(".tmp") + ext);
+    QString inputPath;
     QFile::remove(tmpPath);
+
+    if (isMmdc) {
+        inputPath = m_cacheDir->filePath(cacheKey + QStringLiteral(".mmd"));
+        QFile inFile(inputPath);
+        if (!inFile.open(QIODevice::WriteOnly | QIODevice::Truncate) || inFile.write(source.toUtf8()) < 0) {
+            m_failed.insert(cacheKey);
+            return;
+        }
+        inFile.close();
+    }
 
     auto *proc = new QProcess(this);
     m_inflight.insert(cacheKey, proc);
 
     auto *timeout = new QTimer(proc);
     timeout->setSingleShot(true);
-    timeout->setInterval(kRenderTimeoutMs);
+    timeout->setInterval(isMmdc ? kRenderTimeoutMmdcMs : kRenderTimeoutMmdrMs);
     connect(timeout, &QTimer::timeout, proc, [proc] {
         if (proc->state() != QProcess::NotRunning) proc->kill();
     });
 
-    connect(proc, &QProcess::errorOccurred, this, [this, cacheKey, tmpPath, proc](QProcess::ProcessError) {
+    connect(proc, &QProcess::errorOccurred, this, [this, cacheKey, tmpPath, inputPath, proc](QProcess::ProcessError) {
         if (m_inflight.value(cacheKey) != proc) return;
         m_inflight.remove(cacheKey);
         QFile::remove(tmpPath);
+        if (!inputPath.isEmpty()) QFile::remove(inputPath);
         m_failed.insert(cacheKey);
         proc->deleteLater();
         emit diagramReady(cacheKey);
     });
 
-    connect(proc, &QProcess::finished, this, [this, cacheKey, outPath, tmpPath, proc](int exitCode, QProcess::ExitStatus exitStatus) {
+    connect(proc, &QProcess::finished, this, [this, cacheKey, isMmdc, outPath, tmpPath, inputPath, proc](int exitCode, QProcess::ExitStatus exitStatus) {
         if (m_inflight.value(cacheKey) != proc) return;
         m_inflight.remove(cacheKey);
         proc->deleteLater();
+        if (!inputPath.isEmpty()) QFile::remove(inputPath);
 
         if (exitStatus != QProcess::NormalExit || exitCode != 0) {
             QFile::remove(tmpPath);
@@ -298,14 +332,27 @@ void MermaidHelper::startRender(const QString &cacheKey, const QString &source, 
             emit diagramReady(cacheKey);
             return;
         }
-        const QSize sz = readSvgSize(tmpPath);
+
+        QSize sz;
+        if (isMmdc) {
+            QImageReader reader(tmpPath, "png");
+            const QSize rawSize = reader.size();
+            if (rawSize.isValid() && !rawSize.isEmpty()) {
+                sz = QSize(qMax(1, int(std::round(double(rawSize.width()) / kMmdcScale))),
+                           qMax(1, int(std::round(double(rawSize.height()) / kMmdcScale))));
+            }
+        } else {
+            sz = readSvgSize(tmpPath);
+        }
+
         if (!sz.isValid() || sz.isEmpty()) {
             QFile::remove(tmpPath);
             m_failed.insert(cacheKey);
             emit diagramReady(cacheKey);
             return;
         }
-        {
+
+        if (!isMmdc) {
             QFile inFile(tmpPath);
             if (inFile.open(QIODevice::ReadOnly)) {
                 const QString rawSvg = QString::fromUtf8(inFile.readAll());
@@ -320,6 +367,7 @@ void MermaidHelper::startRender(const QString &cacheKey, const QString &source, 
                 }
             }
         }
+
         QFile::remove(outPath);
         if (!QFile::rename(tmpPath, outPath)) {
             QFile::remove(tmpPath);
@@ -331,43 +379,57 @@ void MermaidHelper::startRender(const QString &cacheKey, const QString &source, 
         emit diagramReady(cacheKey);
     });
 
-    QStringList args{
-        QStringLiteral("-i"), QStringLiteral("-"),
-        QStringLiteral("-o"), tmpPath,
-        QStringLiteral("-e"), QStringLiteral("svg"),
-        QStringLiteral("-t"), palette.dark ? QStringLiteral("dark") : QStringLiteral("default")
-    };
-    if (!configPath.isEmpty()) {
-        args << QStringLiteral("-c") << configPath;
+    QStringList args;
+    if (isMmdc) {
+        const QString bg = palette.background.isValid() ? palette.background.name() : QStringLiteral("transparent");
+        args << QStringLiteral("-i") << inputPath
+             << QStringLiteral("-o") << tmpPath
+             << QStringLiteral("-b") << bg
+             << QStringLiteral("-s") << QString::number(kMmdcScale);
+        if (!configPath.isEmpty()) {
+            args << QStringLiteral("-c") << configPath;
+        }
+        timeout->start();
+        proc->start(executable, args, QIODevice::ReadOnly);
+    } else {
+        args << QStringLiteral("-i") << QStringLiteral("-")
+             << QStringLiteral("-o") << tmpPath
+             << QStringLiteral("-e") << QStringLiteral("svg")
+             << QStringLiteral("-t") << (palette.dark ? QStringLiteral("dark") : QStringLiteral("default"));
+        if (!configPath.isEmpty()) {
+            args << QStringLiteral("-c") << configPath;
+        }
+        timeout->start();
+        proc->start(executable, args, QIODevice::ReadWrite);
+        proc->write(source.toUtf8());
+        proc->closeWriteChannel();
     }
-
-    timeout->start();
-    proc->start(m_executable, args, QIODevice::ReadWrite);
-    proc->write(source.toUtf8());
-    proc->closeWriteChannel();
 }
 
-MermaidHelper::ResolvedDiagram MermaidHelper::resolve(const QString &source, const ThemePalette &palette, bool enabled) {
+MermaidHelper::ResolvedDiagram MermaidHelper::resolve(const QString &source, const ThemePalette &palette, const QString &renderer) {
     ResolvedDiagram result;
-    if (!enabled) return result;
+    if (renderer.isEmpty() || renderer == QLatin1String("off")) return result;
     const QString trimmed = source.trimmed();
     if (trimmed.isEmpty()) return result;
 
-    if (!m_checkedExecutable || m_executable.isEmpty()) {
-        m_checkedExecutable = true;
-        m_executable = findRendererExecutable(QStringLiteral("mmdr"));
+    QString executable = m_executables.value(renderer);
+    if (executable.isEmpty() || !QFileInfo::exists(executable)) {
+        executable = findRendererExecutable(renderer);
+        m_executables.insert(renderer, executable);
     }
-    if (m_executable.isEmpty()) {
+    if (executable.isEmpty()) {
         result.unavailable = true;
         return result;
     }
 
     QString themeHash;
-    const QString configPath = ensureThemeConfig(palette, &themeHash);
+    const QString configPath = ensureThemeConfig(palette, renderer, &themeHash);
     if (configPath.isEmpty()) return result;
 
     QCryptographicHash hasher(QCryptographicHash::Sha256);
-    hasher.addData(m_executable.toUtf8());
+    hasher.addData(renderer.toUtf8());
+    hasher.addData(QByteArrayView("\0", 1));
+    hasher.addData(executable.toUtf8());
     hasher.addData(QByteArrayView("\0", 1));
     hasher.addData(themeHash.toUtf8());
     hasher.addData(QByteArrayView("\0", 1));
@@ -388,6 +450,6 @@ MermaidHelper::ResolvedDiagram MermaidHelper::resolve(const QString &source, con
     }
 
     result.loading = true;
-    startRender(cacheKey, trimmed, palette, configPath);
+    startRender(cacheKey, renderer, executable, trimmed, palette, configPath);
     return result;
 }

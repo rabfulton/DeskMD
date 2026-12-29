@@ -1469,13 +1469,16 @@ private slots:
     void mermaidSettingDefaultsOffAndRendersWhenEnabled() {
         {
             AppSettings settings;
-            QVERIFY(!settings.renderMermaid());
-            settings.setRenderMermaid(true);
-            QVERIFY(settings.renderMermaid());
+            QCOMPARE(settings.mermaidRenderer(), QString("off"));
+            settings.setMermaidRenderer(QStringLiteral("mmdc"));
+            QCOMPARE(settings.mermaidRenderer(), QString("mmdc"));
+            settings.setMermaidRenderer(QStringLiteral("invalid"));
+            QCOMPARE(settings.mermaidRenderer(), QString("off"));
+            settings.setMermaidRenderer(QStringLiteral("mmdr"));
         }
         {
             AppSettings reloaded;
-            QVERIFY(reloaded.renderMermaid());
+            QCOMPARE(reloaded.mermaidRenderer(), QString("mmdr"));
         }
 
         const QString source =
@@ -1505,12 +1508,62 @@ private slots:
         QCOMPARE(hl.codeBlocks().size(), 1);
         QCOMPARE(hl.codeBlocks().first().toMap()["language"].toString(), QString("mermaid"));
 
-        if (MermaidHelper::findRendererExecutable().isEmpty()) {
-            QSKIP("mmdr not installed; skipping live Mermaid SVG render assertion");
+        // Verify mmdc renderer path end-to-end (temp input file, theme=base + strict security JSON, @2x PNG scaling).
+        {
+            QTemporaryDir binDir;
+            const QString mockPng = binDir.filePath("sample_2x.png");
+            writeTestPng(mockPng, 400, 200);
+            const QString argsLog = binDir.filePath("args.txt");
+            const QString cfgCopy = binDir.filePath("cfg.json");
+            const QString mockMmdc = binDir.filePath("mmdc");
+            const QByteArray script =
+                "#!/bin/sh\n"
+                "echo \"$@\" > \"" + argsLog.toUtf8() + "\"\n"
+                "out=\"\"; cfg=\"\"\n"
+                "while [ $# -gt 0 ]; do\n"
+                "  case \"$1\" in\n"
+                "    -o) out=\"$2\"; shift 2 ;;\n"
+                "    -c) cfg=\"$2\"; shift 2 ;;\n"
+                "    *) shift ;;\n"
+                "  esac\n"
+                "done\n"
+                "[ -n \"$cfg\" ] && cp \"$cfg\" \"" + cfgCopy.toUtf8() + "\"\n"
+                "cp \"" + mockPng.toUtf8() + "\" \"$out\"\n";
+            write(mockMmdc, script);
+            QVERIFY(QFile::setPermissions(mockMmdc,
+                QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+
+            const QByteArray oldPath = qgetenv("PATH");
+            qputenv("PATH", binDir.path().toUtf8() + ":" + oldPath);
+            hl.setMermaidRenderer(QStringLiteral("mmdc"));
+            QTRY_COMPARE_WITH_TIMEOUT(hl.images().size(), 1, 5000);
+            qputenv("PATH", oldPath);
+
+            const auto mmdcDiag = hl.images().first().toMap();
+            QVERIFY(mmdcDiag["isDiagram"].toBool());
+            // @2x 400x200 PNG scales to logical 200x100 display size.
+            QCOMPARE(mmdcDiag["displayWidth"].toInt(), 200);
+            QCOMPARE(mmdcDiag["displayHeight"].toInt(), 100);
+            const QByteArray loggedArgs = read(argsLog);
+            QVERIFY(loggedArgs.contains("-s 2"));
+            QVERIFY(loggedArgs.contains("-b #171a2d"));
+            const QByteArray cfgJson = read(cfgCopy);
+            QVERIFY(cfgJson.contains("\"theme\":\"base\""));
+            QVERIFY(cfgJson.contains("\"securityLevel\":\"strict\""));
+            QVERIFY(cfgJson.contains("\"darkMode\":true"));
+            QVERIFY(cfgJson.contains("#7aa2f7"));
+
+            hl.setMermaidRenderer(QStringLiteral("off"));
+            QCoreApplication::processEvents();
+            QCOMPARE(hl.images().size(), 0);
         }
 
-        // Enable Mermaid rendering: cursor is on line 0 (outside block), so mmdr renders an SVG.
-        hl.setRenderMermaid(true);
+        if (MermaidHelper::findRendererExecutable(QStringLiteral("mmdr")).isEmpty()) {
+            QSKIP("mmdr not installed; skipping live mmdr SVG render assertion");
+        }
+
+        // Enable mmdr rendering: cursor is on line 0 (outside block), so mmdr renders an SVG.
+        hl.setMermaidRenderer(QStringLiteral("mmdr"));
         QTRY_COMPARE_WITH_TIMEOUT(hl.images().size(), 1, 5000);
         QCOMPARE(hl.codeBlocks().size(), 0);
         const auto diag = hl.images().first().toMap();

@@ -33,6 +33,11 @@ QString normalizeThemeMode(const QString &mode) {
     return validThemeModes().contains(mode) ? mode : QStringLiteral("system");
 }
 
+QString normalizeMermaidRenderer(const QString &renderer) {
+    if (renderer == QLatin1String("mmdr") || renderer == QLatin1String("mmdc")) return renderer;
+    return QStringLiteral("off");
+}
+
 QString normalizePath(QString path) {
     path = path.trimmed();
     if (path.startsWith(QStringLiteral("file://"))) {
@@ -56,7 +61,11 @@ AppSettings::AppSettings(QObject *parent) : QObject(parent) {
     m_themeMode = normalizeThemeMode(mode);
     m_readableWidth = s.value(QStringLiteral("readableWidth"), true).toBool();
     m_loadRemoteImages = s.value(QStringLiteral("loadRemoteImages"), false).toBool();
-    m_renderMermaid = s.value(QStringLiteral("renderMermaid"), false).toBool();
+    if (s.contains(QStringLiteral("mermaidRenderer"))) {
+        m_mermaidRenderer = normalizeMermaidRenderer(s.value(QStringLiteral("mermaidRenderer")).toString());
+    } else if (s.value(QStringLiteral("renderMermaid"), false).toBool()) {
+        m_mermaidRenderer = QStringLiteral("mmdr");
+    }
     m_sidebarVisible = s.value(QStringLiteral("sidebarVisible"), true).toBool();
     m_sidebarWidth = qBound(180, s.value(QStringLiteral("sidebarWidth"), 260).toInt(), 520);
     m_showToolbar = s.value(QStringLiteral("showToolbar"), true).toBool();
@@ -86,7 +95,7 @@ void AppSettings::save() {
     s.setValue(QStringLiteral("themeMode"), m_themeMode);
     s.setValue(QStringLiteral("readableWidth"), m_readableWidth);
     s.setValue(QStringLiteral("loadRemoteImages"), m_loadRemoteImages);
-    s.setValue(QStringLiteral("renderMermaid"), m_renderMermaid);
+    s.setValue(QStringLiteral("mermaidRenderer"), m_mermaidRenderer);
     s.setValue(QStringLiteral("sidebarVisible"), m_sidebarVisible);
     s.setValue(QStringLiteral("sidebarWidth"), m_sidebarWidth);
     s.setValue(QStringLiteral("showToolbar"), m_showToolbar);
@@ -138,15 +147,18 @@ void AppSettings::setLoadRemoteImages(bool enabled) {
     emit changed();
 }
 
-void AppSettings::setRenderMermaid(bool enabled) {
-    if (enabled == m_renderMermaid) return;
-    m_renderMermaid = enabled;
+void AppSettings::setMermaidRenderer(const QString &renderer) {
+    const QString normalized = normalizeMermaidRenderer(renderer);
+    if (normalized == m_mermaidRenderer) return;
+    m_mermaidRenderer = normalized;
     save();
     emit changed();
 }
 
-QString AppSettings::mermaidRendererPath() const {
-    return MermaidHelper::findRendererExecutable(QStringLiteral("mmdr"));
+QString AppSettings::mermaidRendererPath(const QString &renderer) const {
+    const QString target = normalizeMermaidRenderer(renderer.isEmpty() ? m_mermaidRenderer : renderer);
+    if (target == QLatin1String("off")) return {};
+    return MermaidHelper::findRendererExecutable(target);
 }
 
 void AppSettings::setSidebarVisible(bool visible) {

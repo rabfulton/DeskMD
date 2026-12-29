@@ -1,6 +1,6 @@
 # Mermaid Diagram Showcase
 
-Enable **Render Mermaid diagrams (uses local mmdr)** in **Settings (`Ctrl+,`)** to see these diagrams rendered live with DeskMD's active color scheme. Click any rendered diagram to edit its source, and click outside to re-render.
+Enable **Mermaid Diagrams** (`mmdr` or `mmdc`) in **Settings (`Ctrl+,`)** to see these diagrams rendered live with DeskMD's active color scheme. Click any rendered diagram to edit its source, and click outside to re-render.
 
 ## 1. Flowchart with Subgraphs
 

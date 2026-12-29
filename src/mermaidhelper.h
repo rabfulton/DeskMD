@@ -41,7 +41,7 @@ public:
 
     static QString findRendererExecutable(const QString &renderer = QStringLiteral("mmdr"));
 
-    ResolvedDiagram resolve(const QString &source, const ThemePalette &palette, bool enabled);
+    ResolvedDiagram resolve(const QString &source, const ThemePalette &palette, const QString &renderer);
     void cancelPending();
 
 signals:
@@ -53,12 +53,12 @@ private:
         QSize size;
     };
 
-    QString ensureThemeConfig(const ThemePalette &palette, QString *outThemeHash);
-    void startRender(const QString &cacheKey, const QString &source, const ThemePalette &palette, const QString &configPath);
+    QString ensureThemeConfig(const ThemePalette &palette, const QString &renderer, QString *outThemeHash);
+    void startRender(const QString &cacheKey, const QString &renderer, const QString &executable,
+                     const QString &source, const ThemePalette &palette, const QString &configPath);
     static QSize readSvgSize(const QString &svgPath);
 
-    QString m_executable;
-    bool m_checkedExecutable = false;
+    QHash<QString, QString> m_executables;
     std::unique_ptr<QTemporaryDir> m_cacheDir;
     QHash<QString, CacheEntry> m_cache;
     QSet<QString> m_failed;
