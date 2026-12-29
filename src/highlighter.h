@@ -169,6 +169,7 @@ signals:
 
 protected:
     void highlightBlock(const QString &text) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
     struct MatchSpan { int start; int length; };

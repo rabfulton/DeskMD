@@ -1604,6 +1604,95 @@ private slots:
         const QByteArray lightSvg = read(hl.images().first().toMap()["localPath"].toString());
         QVERIFY(lightSvg.contains("#fdf6e3") || lightSvg.contains("#1e74b5"));
     }
+
+    void hardWrappedListItemsReflowWithHangingIndentAndNoExtraSpaces() {
+        const QString raw =
+            "## Using the file panes\n\n"
+            "- Choose **Manage connections…** in either dropdown to add or edit a server.\n"
+            "  Selecting **This computer** opens your home folder immediately. When you\n"
+            "  restart LinFXP, local panes reopen their last folder.\n"
+            "- Right-click a file list and toggle **Show hidden files** to see names that\n"
+            "  start with a dot. Each pane remembers its setting.\n"
+            "  - Nested bullet item\n"
+            "    that wraps cleanly.\n"
+            "1. Ordered item line one\n"
+            "   and line two.\n"
+            "- [ ] Task item line one\n"
+            "      and line two.\n";
+
+        QList<QPair<int, int>> indents;
+        const QString folded = NoteEditor::foldSoftBreaks(raw, &indents);
+        QCOMPARE(folded.size(), raw.size());
+        QVERIFY(!indents.isEmpty());
+        // Adjacent bullets and nested bullets stay separate blocks.
+        QVERIFY(folded.contains("folder.\n- Right-click"));
+        QVERIFY(folded.contains("setting.\n  - Nested bullet item"));
+        QVERIFY(folded.contains("cleanly.\n1. Ordered item"));
+        QVERIFY(folded.contains("two.\n- [ ] Task item"));
+        // Continuation lines folded into their parent list item.
+        QVERIFY(!folded.contains("server.\n  Selecting"));
+        QVERIFY(!folded.contains("you\n  restart"));
+        QVERIFY(!folded.contains("one\n   and line two."));
+        QVERIFY(!folded.contains("one\n      and line two."));
+
+        QTemporaryDir dir;
+        const QString filePath = dir.filePath("wrapped_lists.md");
+        write(filePath, raw.toUtf8());
+
+        AppSettings settings;
+        settings.setNotesDirectory(dir.filePath("Notes"));
+        NoteStore notes;
+        QVERIFY(notes.initialize(settings.notesDirectory()));
+        QVERIFY(notes.openFile(filePath));
+        Keybindings keys(dir.filePath("shortcuts.ini"));
+
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("Settings", &settings);
+        engine.rootContext()->setContextProperty("Notes", &notes);
+        engine.rootContext()->setContextProperty("Keybindings", &keys);
+        engine.rootContext()->setContextProperty("AppVersion", "test");
+        engine.load(QUrl("qrc:/qml/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        auto *editor = window->findChild<QQuickItem *>("noteEditor");
+        QVERIFY(editor != nullptr);
+        QCoreApplication::processEvents();
+        QTest::qWait(40);
+
+        auto *quickDoc = editor->property("textDocument").value<QQuickTextDocument *>();
+        QVERIFY(quickDoc != nullptr);
+        QTextDocument *doc = quickDoc->textDocument();
+        QVERIFY(doc != nullptr);
+
+        // Visible text has zero double-spaces from continuation indents.
+        const QString vis = visibleText(*doc);
+        QVERIFY2(!vis.contains("  "), qPrintable(QStringLiteral("Unexpected double space in visible text:\n%1").arg(vis)));
+        QVERIFY(vis.contains("server. Selecting This computer opens your home folder immediately. When you restart LinFXP"));
+        QVERIFY(vis.contains("Nested bullet item that wraps cleanly."));
+        QVERIFY(vis.contains("Ordered item line one and line two."));
+        QVERIFY(vis.contains("Task item line one and line two."));
+
+        // Block 2 (first bullet) is a single block whose wrapped lines all share the hanging leftMargin.
+        doc->documentLayout()->documentSize();
+        const auto bBullet = doc->findBlockByNumber(2);
+        QVERIFY(bBullet.blockFormat().leftMargin() >= 18.0);
+        QVERIFY(bBullet.layout()->lineCount() >= 2);
+        QVERIFY(qAbs(bBullet.layout()->lineAt(1).x() - bBullet.layout()->lineAt(0).x()) < 0.5);
+
+        // Editing the heading preserves untouched hard-wrapped list lines on disk!
+        editor->forceActiveFocus();
+        editor->setProperty("cursorPosition", 23); // end of "## Using the file panes"
+        QKeyEvent press(QEvent::KeyPress, Qt::Key_Exclam, Qt::NoModifier, "!");
+        QKeyEvent release(QEvent::KeyRelease, Qt::Key_Exclam, Qt::NoModifier, "!");
+        QCoreApplication::sendEvent(window, &press);
+        QCoreApplication::sendEvent(window, &release);
+        QCoreApplication::processEvents();
+        QVERIFY(notes.save());
+        const QString saved = QString::fromUtf8(read(filePath));
+        QVERIFY(saved.contains("server.\n  Selecting **This computer**"));
+        QVERIFY(saved.contains("When you\n  restart LinFXP"));
+    }
 };
 
 QTEST_MAIN(BackendTest)

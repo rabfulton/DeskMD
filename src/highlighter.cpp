@@ -1,6 +1,7 @@
 #include "highlighter.h"
 
 #include <QClipboard>
+#include <QDynamicPropertyChangeEvent>
 #include <QFontMetricsF>
 #include <QGuiApplication>
 #include <QMetaObject>
@@ -326,6 +327,7 @@ MarkdownHighlighter::MarkdownHighlighter(QObject *parent) : QSyntaxHighlighter(p
 void MarkdownHighlighter::setTextDocument(QQuickTextDocument *document) {
     if (document == m_quickDocument) return;
     if (m_quickDocument && m_quickDocument->textDocument()) {
+        m_quickDocument->textDocument()->removeEventFilter(this);
         disconnect(m_quickDocument->textDocument(), &QTextDocument::contentsChanged, this, nullptr);
     }
     m_quickDocument = document;
@@ -333,6 +335,7 @@ void MarkdownHighlighter::setTextDocument(QQuickTextDocument *document) {
     QTextDocument *textDoc = document ? document->textDocument() : nullptr;
     setDocument(textDoc);
     if (textDoc) {
+        textDoc->installEventFilter(this);
         connect(textDoc, &QTextDocument::contentsChanged, this, [this, textDoc] {
             if (!m_searchQuery.isEmpty()) updateSearchMatches(false);
             if (m_metaDocRevision == textDoc->revision()) return;
@@ -347,6 +350,16 @@ void MarkdownHighlighter::setTextDocument(QQuickTextDocument *document) {
     refreshDocumentMeta();
     emit textDocumentChanged();
     if (!m_searchQuery.isEmpty()) updateSearchMatches(true);
+}
+
+bool MarkdownHighlighter::eventFilter(QObject *watched, QEvent *event) {
+    if (watched == document() && event->type() == QEvent::DynamicPropertyChange) {
+        const auto *propEvent = static_cast<QDynamicPropertyChangeEvent *>(event);
+        if (propEvent->propertyName() == "deskmdFoldedIndents" && document()->characterCount() > 1) {
+            scheduleRehighlight();
+        }
+    }
+    return QSyntaxHighlighter::eventFilter(watched, event);
 }
 
 void MarkdownHighlighter::refreshDocumentMeta() {
@@ -2298,6 +2311,37 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
     }
 
     applySearchHighlights(text);
+
+    // Hide leading indentation spaces from folded soft-wrapped list continuations
+    // so reflowed list items never display double/triple spaces between joined lines.
+    if (document()) {
+        const QVariantList folded = document()->property("deskmdFoldedIndents").toList();
+        if (folded.size() >= 2) {
+            const int blockStart = currentBlock().position();
+            const int blockEnd = blockStart + n;
+            for (int i = 0; i + 1 < folded.size(); i += 2) {
+                const int sStart = folded.at(i).toInt();
+                const int sLen = folded.at(i + 1).toInt();
+                if (sStart >= blockEnd) break;
+                if (sStart + sLen <= blockStart) continue;
+                const int localStart = qMax(0, sStart - blockStart);
+                const int localEnd = qMin(n, sStart + sLen - blockStart);
+                if (localEnd > localStart) {
+                    bool allSpaces = true;
+                    for (int k = localStart; k < localEnd; ++k) {
+                        const QChar ch = text.at(k);
+                        if (ch != QLatin1Char(' ') && ch != QLatin1Char('\t')) {
+                            allSpaces = false;
+                            break;
+                        }
+                    }
+                    if (allSpaces) {
+                        info->hidden.append({localStart, localEnd - localStart});
+                    }
+                }
+            }
+        }
+    }
 
     const auto hidden = info->hidden;
     info->hidden.clear();
