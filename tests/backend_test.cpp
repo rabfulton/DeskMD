@@ -810,6 +810,142 @@ private slots:
         QVERIFY(!styleAt(doc, line2Start + line2.indexOf("fish")).fontItalic());
         QVERIFY(styleAt(doc, line2Start + line2.indexOf("italic")).fontItalic());
     }
+
+    void missingExternalFilesCloseCleanlyAndClearError() {
+        QTemporaryDir dir;
+        const QString notesDir = dir.filePath("Notes");
+        const QString oldRepoReadme = dir.filePath("old-folder/README.md");
+        const QString otherMissing = dir.filePath("other-old/README.md");
+        write(oldRepoReadme, "# Old Repo");
+        write(otherMissing, "# Other Old");
+
+        {
+            NoteStore store;
+            QVERIFY(store.initialize(notesDir));
+            QVERIFY(store.openFile(oldRepoReadme));
+            QVERIFY(store.openFile(otherMissing));
+            QCOMPARE(store.openFiles().size(), 2);
+        }
+
+        // Simulate renaming/deleting both external folders before next launch.
+        QVERIFY(QDir(dir.filePath("old-folder")).removeRecursively());
+        QVERIFY(QDir(dir.filePath("other-old")).removeRecursively());
+
+        NoteStore reopened;
+        QVERIFY(reopened.initialize(notesDir));
+        QCOMPARE(reopened.openFiles().size(), 2);
+        QVERIFY(reopened.openFiles()[0].toMap()["missing"].toBool());
+        QVERIFY(reopened.openFiles()[1].toMap()["missing"].toBool());
+
+        // Clicking a missing entry reports an error, then closing it removes it cleanly and clears the error.
+        QVERIFY(!reopened.selectPath(oldRepoReadme));
+        QVERIFY(!reopened.error().isEmpty());
+        QVERIFY(reopened.closeOpenFile(oldRepoReadme, true));
+        QVERIFY(reopened.error().isEmpty());
+        QCOMPARE(reopened.openFiles().size(), 1);
+        QVERIFY(reopened.closeOpenFile(otherMissing, true));
+        QCOMPARE(reopened.openFiles().size(), 0);
+        QVERIFY(reopened.ready());
+    }
+
+    void perFileRawModeShowsPlainTextAndPersistsWhileTracked() {
+        QTemporaryDir dir;
+        const QString notesDir = dir.filePath("Notes");
+        const QString extFile = dir.filePath("repo/README.md");
+        const QString rawContent = "# Heading\n\nFirst line\nsecond line\n\n- **Bullet**\n";
+        write(extFile, rawContent.toUtf8());
+
+        {
+            AppSettings settings;
+            settings.setNotesDirectory(notesDir);
+            NoteStore notes;
+            QVERIFY(notes.initialize(notesDir));
+            QVERIFY(notes.openFile(extFile));
+            Keybindings keybindings(dir.filePath("shortcuts.ini"));
+
+            qmlRegisterType<MarkdownHighlighter>("DeskMD", 1, 0, "MarkdownHighlighter");
+            QQmlApplicationEngine engine;
+            engine.rootContext()->setContextProperty("Settings", &settings);
+            engine.rootContext()->setContextProperty("Notes", &notes);
+            engine.rootContext()->setContextProperty("Keybindings", &keybindings);
+            engine.rootContext()->setContextProperty("AppVersion", "test");
+            engine.load(QUrl("qrc:/qml/Main.qml"));
+            QVERIFY(!engine.rootObjects().isEmpty());
+
+            auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+            auto *editor = window->findChild<QQuickItem *>("noteEditor");
+            QVERIFY(editor != nullptr);
+            QCoreApplication::processEvents();
+
+            // Rendered mode by default: soft-breaks folded and heading styled/hidden.
+            QVERIFY(!notes.currentRawMode());
+            QVERIFY(editor->property("text").toString().contains("First line second line"));
+            auto *qdoc = editor->property("textDocument").value<QQuickTextDocument *>();
+            QCOMPARE(visibleText(*qdoc->textDocument()).left(7), QString("Heading"));
+
+            // Switch this file to Raw mode: literal plain text, unfolded newlines, no hidden markers, not dirty.
+            QVERIFY(notes.toggleCurrentRawMode());
+            QCoreApplication::processEvents();
+            QCOMPARE(editor->property("text").toString(), rawContent);
+            QCOMPARE(visibleText(*qdoc->textDocument()), rawContent);
+            QCOMPARE(qdoc->textDocument()->findBlockByNumber(5).blockFormat().leftMargin(), 0.0);
+            QVERIFY(!notes.dirty());
+        }
+
+        // Reopen in fresh instance: raw mode persisted while file is tracked in sidebar.
+        {
+            NoteStore reopened;
+            QVERIFY(reopened.initialize(notesDir));
+            QCOMPARE(reopened.currentPath(), extFile);
+            QVERIFY(reopened.currentRawMode());
+
+            // Switching to a note in the notes folder uses that note's own (rendered) mode.
+            const QString notePath = reopened.notes().first().toMap()["path"].toString();
+            QVERIFY(reopened.selectPath(notePath));
+            QVERIFY(!reopened.currentRawMode());
+
+            // Switching back restores raw mode for extFile; closing extFile clears its tracked raw flag.
+            QVERIFY(reopened.selectPath(extFile));
+            QVERIFY(reopened.currentRawMode());
+            QVERIFY(reopened.closeOpenFile(extFile));
+            QVERIFY(!reopened.isRawMode(extFile));
+        }
+
+        // Re-opening extFile after explicitly closing starts fresh in default Rendered mode.
+        {
+            NoteStore third;
+            QVERIFY(third.initialize(notesDir));
+            QVERIFY(third.openFile(extFile));
+            QVERIFY(!third.currentRawMode());
+        }
+    }
+
+    void atomicExternalEditsReloadRepeatedly() {
+        QTemporaryDir dir;
+        const QString notesDir = dir.filePath("Notes");
+        const QString extFile = dir.filePath("repo/README.md");
+        write(extFile, "# V1\n");
+
+        NoteStore store;
+        QVERIFY(store.initialize(notesDir));
+        QVERIFY(store.openFile(extFile));
+        QCOMPARE(store.text(), QString("# V1\n"));
+
+        // Simulate atomic replace (vim/VSCode/git), followed by an in-place overwrite.
+        {
+            QSaveFile sf(extFile);
+            QVERIFY(sf.open(QIODevice::WriteOnly));
+            QCOMPARE(sf.write("# V2 atomic\n"), 12);
+            QVERIFY(sf.commit());
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(store.text(), QString("# V2 atomic\n"), 1500);
+        QVERIFY(!store.dirty());
+
+        // Subsequent in-place write must still be detected because watchFiles re-attached to the new inode.
+        write(extFile, "# V3 inplace\n");
+        QTRY_COMPARE_WITH_TIMEOUT(store.text(), QString("# V3 inplace\n"), 1500);
+        QVERIFY(!store.dirty());
+    }
 };
 
 QTEST_MAIN(BackendTest)

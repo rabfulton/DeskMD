@@ -26,6 +26,7 @@ class MarkdownHighlighter : public QSyntaxHighlighter {
     Q_PROPERTY(int editorWidth READ editorWidth WRITE setEditorWidth NOTIFY layoutChanged)
     Q_PROPERTY(QString documentDirectory READ documentDirectory WRITE setDocumentDirectory NOTIFY layoutChanged)
     Q_PROPERTY(bool loadRemoteImages READ loadRemoteImages WRITE setLoadRemoteImages NOTIFY layoutChanged)
+    Q_PROPERTY(bool rawMode READ rawMode WRITE setRawMode NOTIFY rawModeChanged)
     Q_PROPERTY(QVariantList decorations READ decorations NOTIFY decorationsChanged)
     Q_PROPERTY(QVariantList codeBlocks READ codeBlocks NOTIFY codeBlocksChanged)
     Q_PROPERTY(QVariantList bullets READ bullets NOTIFY bulletsChanged)
@@ -74,6 +75,9 @@ public:
 
     bool loadRemoteImages() const { return m_loadRemoteImages; }
     void setLoadRemoteImages(bool enabled);
+
+    bool rawMode() const { return m_rawMode; }
+    void setRawMode(bool enabled);
 
     QVariantList decorations() const;
     QVariantList codeBlocks() const;
@@ -128,6 +132,7 @@ signals:
     void imagesChanged();
     void tableRowsChanged();
     void layoutChanged();
+    void rawModeChanged();
     void searchChanged();
 
 protected:
@@ -174,6 +179,7 @@ private:
     int m_editorWidth = 720;
     QString m_documentDirectory;
     bool m_loadRemoteImages = false;
+    bool m_rawMode = false;
     QVariantList m_headingColors;
     QString m_searchQuery;
     bool m_searchCaseSensitive = false;

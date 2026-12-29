@@ -95,8 +95,8 @@ QString NoteEditor::foldSoftBreaks(const QString &raw) {
     return out;
 }
 
-NoteEditor::NoteEditor(QQuickTextDocument *view, NoteDocument *note)
-    : QObject(view), m_view(view), m_note(note) {
+NoteEditor::NoteEditor(QQuickTextDocument *view, NoteDocument *note, bool foldSoftBreaks)
+    : QObject(view), m_view(view), m_note(note), m_foldSoftBreaks(foldSoftBreaks) {
     // Load before subscribing to edits. Construction has no write path.
     loadView();
     connect(note, &NoteDocument::textChanged, this, &NoteEditor::loadView);
@@ -105,16 +105,24 @@ NoteEditor::NoteEditor(QQuickTextDocument *view, NoteDocument *note)
     connect(view->parent(), &QObject::destroyed, this, [this] { disconnect(m_editConnection); });
 }
 
+void NoteEditor::setFoldSoftBreaks(bool enabled) {
+    if (enabled == m_foldSoftBreaks) return;
+    m_foldSoftBreaks = enabled;
+    loadView();
+}
+
 void NoteEditor::loadView() {
     if (!m_view || m_applyingEdit) return;
     const auto raw = m_note->document()->toPlainText();
-    const auto display = foldSoftBreaks(raw);
+    const auto display = m_foldSoftBreaks ? foldSoftBreaks(raw) : raw;
     if (display == m_text && m_view->textDocument()->toPlainText() == display && m_editConnection) return;
     disconnect(m_editConnection);
+    const int savedCursor = m_view->parent()->property("cursorPosition").toInt();
     m_text = display;
     // Use TextArea's normal setter so Qt Quick invalidates its own paint and
     // layout caches. The note's document is never installed in a TextArea.
     m_view->parent()->setProperty("text", display);
+    m_view->parent()->setProperty("cursorPosition", qBound(0, savedCursor, int(display.size())));
     m_editConnection = connect(m_view->textDocument(), &QTextDocument::contentsChanged, this, &NoteEditor::applyEdit);
 }
 

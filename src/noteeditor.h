@@ -11,7 +11,8 @@
 // character offsets or mutating untouched lines on disk.
 class NoteEditor : public QObject {
 public:
-    NoteEditor(QQuickTextDocument *view, NoteDocument *note);
+    NoteEditor(QQuickTextDocument *view, NoteDocument *note, bool foldSoftBreaks = true);
+    void setFoldSoftBreaks(bool enabled);
     static QString foldSoftBreaks(const QString &raw);
 private:
     void loadView();
@@ -19,6 +20,7 @@ private:
     QPointer<QQuickTextDocument> m_view;
     NoteDocument *const m_note;
     QString m_text;
+    bool m_foldSoftBreaks = true;
     bool m_applyingEdit = false;
     QMetaObject::Connection m_editConnection;
 };

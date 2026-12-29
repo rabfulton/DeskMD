@@ -87,6 +87,11 @@ ApplicationWindow {
             Settings.sidebarVisible = !Settings.sidebarVisible
             return true
         }
+        if (Keybindings.matches("toggle_raw", event.key, event.modifiers)) {
+            Notes.toggleCurrentRawMode()
+            editorPane.focusEditor()
+            return true
+        }
         if (Keybindings.matches("older_note", event.key, event.modifiers)) {
             Notes.navigate(-1)
             editorPane.focusEditor()

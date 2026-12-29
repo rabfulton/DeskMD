@@ -13,14 +13,17 @@ jobs:
     # Build on Ubuntu 24.04 (Qt 6.4) so the .deb targets broad Debian/Ubuntu LTS compatibility.
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - name: Install build dependencies
+      - name: Install build and test dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential cmake libgl1-mesa-dev \
-            qt6-base-dev qt6-declarative-dev
+            qt6-base-dev qt6-declarative-dev libqt6svg6 \
+            qml6-module-qtqml-workerscript qml6-module-qtquick \
+            qml6-module-qtquick-controls qml6-module-qtquick-dialogs \
+            qml6-module-qtquick-layouts qml6-module-qtquick-templates qml6-module-qtquick-window
 
       - name: Configure, build, and test
         run: |
@@ -54,7 +57,7 @@ jobs:
           DESTDIR="$PWD/$PKGDIR" cmake --install build
           dpkg-deb --build "$PKGDIR"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: deskmd-deb
           path: dist/deb/*.deb
@@ -69,7 +72,7 @@ jobs:
             git cmake gcc-c++ rpm-build \
             qt6-qtbase-devel qt6-qtdeclarative-devel
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 0
 
@@ -117,7 +120,7 @@ jobs:
           mkdir -p dist/rpm
           find "$TOPDIR/RPMS" -type f -name 'deskmd-[0-9]*.rpm' -exec cp -v -t dist/rpm {} +
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: deskmd-rpm
           path: dist/rpm/deskmd-[0-9]*.rpm
@@ -128,14 +131,14 @@ jobs:
     if: github.event_name == 'release'
     steps:
       - name: Download build artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: deskmd-*
           merge-multiple: true
           path: dist
 
       - name: Attach packages to GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: |
             dist/*.deb

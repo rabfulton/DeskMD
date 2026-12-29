@@ -335,6 +335,7 @@ Rectangle {
                             cursorPosition: editor.cursorPosition
                             editorWidth: Math.round(editor.width)
                             loadRemoteImages: Settings.loadRemoteImages
+                            rawMode: Notes.currentRawMode
                             accent: root.theme.accent
                             boldColor: root.theme.boldText
                             headingColors: root.theme.headingColors
@@ -724,6 +725,66 @@ Rectangle {
                         }
                     }
                 }
+            }
+
+            // Unobtrusive per-file Rendered/Raw switch (ON = rendered Markdown, OFF = raw plain text)
+            Item {
+                id: rawModeToggle
+                visible: Notes.ready
+                anchors.top: parent.top
+                anchors.right: parent.right
+                anchors.topMargin: 10
+                anchors.rightMargin: 18
+                width: 34
+                height: 18
+                z: 10
+                opacity: rawToggleMouse.containsMouse ? 1.0 : 0.40
+
+                Behavior on opacity {
+                    NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
+                }
+
+                readonly property bool renderedOn: !Notes.currentRawMode
+
+                Rectangle {
+                    anchors.fill: parent
+                    radius: height / 2
+                    color: rawModeToggle.renderedOn ? root.theme.accent : root.theme.surfaceBg
+                    border.width: 1
+                    border.color: rawModeToggle.renderedOn ? root.theme.accent : root.theme.border
+
+                    Behavior on color { ColorAnimation { duration: 140 } }
+
+                    Rectangle {
+                        width: 12
+                        height: 12
+                        radius: 6
+                        anchors.verticalCenter: parent.verticalCenter
+                        x: rawModeToggle.renderedOn ? parent.width - width - 3 : 3
+                        color: rawModeToggle.renderedOn ? "#ffffff" : root.theme.secondary
+
+                        Behavior on x {
+                            NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
+                        }
+                    }
+                }
+
+                MouseArea {
+                    id: rawToggleMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        Notes.toggleCurrentRawMode()
+                        editor.forceActiveFocus()
+                    }
+                }
+
+                ToolTip.visible: rawToggleMouse.containsMouse
+                ToolTip.delay: 350
+                ToolTip.text: rawModeToggle.renderedOn
+                    ? "Markdown rendering on (Ctrl+Shift+M for raw plain text)"
+                    : "Raw plain text (Ctrl+Shift+M for Markdown rendering)"
             }
 
             // Drag & drop files (Markdown files open in sidebar; images import into assets/)

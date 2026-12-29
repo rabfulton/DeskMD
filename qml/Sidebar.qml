@@ -139,7 +139,11 @@ Rectangle {
                             anchors.fill: parent
                             radius: root.theme.radius
                             color: openRow.modelData.active ? root.theme.activeBg
-                                : openHover.containsMouse ? root.theme.hoverBg : "transparent"
+                                : rowHover.hovered ? root.theme.hoverBg : "transparent"
+
+                            HoverHandler {
+                                id: rowHover
+                            }
 
                             Rectangle {
                                 visible: openRow.modelData.active
@@ -155,7 +159,6 @@ Rectangle {
                             MouseArea {
                                 id: openHover
                                 anchors.fill: parent
-                                hoverEnabled: true
                                 acceptedButtons: Qt.LeftButton | Qt.RightButton
                                 onClicked: function(mouse) {
                                     if (mouse.button === Qt.RightButton) {
@@ -211,12 +214,14 @@ Rectangle {
                                 }
 
                                 IconButton {
+                                    id: closeOpenBtn
                                     theme: root.theme
-                                    visible: openHover.containsMouse || openRow.modelData.active
+                                    visible: rowHover.hovered || closeOpenBtn.hovered || openRow.modelData.active || openRow.modelData.missing
+                                    danger: openRow.modelData.missing
                                     labelText: "✕"
                                     minWidth: 22
                                     buttonHeight: 22
-                                    tooltipText: "Close file (keeps file on disk)"
+                                    tooltipText: openRow.modelData.missing ? "Remove missing file from sidebar" : "Close file (keeps file on disk)"
                                     onClicked: Notes.closeOpenFile(openRow.modelData.path, openRow.modelData.missing)
                                 }
                             }

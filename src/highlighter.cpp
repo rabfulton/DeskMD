@@ -353,6 +353,16 @@ void MarkdownHighlighter::setLoadRemoteImages(bool enabled) {
     }
 }
 
+void MarkdownHighlighter::setRawMode(bool enabled) {
+    if (enabled == m_rawMode) return;
+    m_rawMode = enabled;
+    emit rawModeChanged();
+    if (document()) {
+        rehighlight();
+        scheduleDecorationsUpdate();
+    }
+}
+
 int MarkdownHighlighter::cursorLine() const {
     if (!document()) return 1;
     const auto block = document()->findBlock(qBound(0, m_cursorPosition, qMax(0, document()->characterCount() - 1)));
@@ -747,7 +757,7 @@ MarkdownHighlighter::DecorationBuckets MarkdownHighlighter::computeBuckets() con
 }
 
 int MarkdownHighlighter::moveCursor(int position, int direction) const {
-    if (!document()) return position;
+    if (!document() || m_rawMode) return position;
     position = qBound(0, position, document()->characterCount() - 1);
     const auto block = document()->findBlock(position);
     const auto *info = data(block);
@@ -767,7 +777,7 @@ int MarkdownHighlighter::moveCursor(int position, int direction) const {
 }
 
 int MarkdownHighlighter::editKey(int position, int start, int end, int key, int modifiers) {
-    if (!document()) return -1;
+    if (!document() || m_rawMode) return -1;
 
     // Tab / Shift+Tab indents or outdents list items cleanly (including multi-line selections).
     if (key == Qt::Key_Tab || key == Qt::Key_Backtab) {
@@ -944,7 +954,7 @@ int MarkdownHighlighter::anchorPosition(const QString &fragment) const {
 }
 
 QString MarkdownHighlighter::linkAt(int position) const {
-    if (!document()) return {};
+    if (!document() || m_rawMode) return {};
     const auto block = document()->findBlock(position);
     if (!block.isValid() || !block.layout()) return {};
     const int offset = position - block.position();
@@ -972,7 +982,7 @@ bool MarkdownHighlighter::toggleTask(int position) {
 }
 
 int MarkdownHighlighter::taskContentPosition(int position) const {
-    if (!document()) return position;
+    if (!document() || m_rawMode) return position;
     const auto block = document()->findBlock(position);
     const auto *info = data(block);
     if (!info || info->decoration != QLatin1String("task")) return position;
@@ -1175,6 +1185,13 @@ int MarkdownHighlighter::insertBlockText(int position, const QString &snippet) {
 void MarkdownHighlighter::highlightBlock(const QString &text) {
     auto *info = new BlockData;
     setCurrentBlockUserData(info);
+    if (m_rawMode) {
+        setCurrentBlockState(0);
+        queueBlockMargin(currentBlock().blockNumber(), 0.0, 0.0);
+        applySearchHighlights(text);
+        scheduleDecorationsUpdate();
+        return;
+    }
     const auto cursorBlock = document()->findBlock(m_cursorPosition);
     const bool active = (cursorBlock == currentBlock());
 

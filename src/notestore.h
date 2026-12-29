@@ -19,6 +19,7 @@ class NoteStore : public QObject {
     Q_PROPERTY(QString currentName READ currentName NOTIFY currentChanged)
     Q_PROPERTY(QString currentTitle READ currentTitle NOTIFY statsChanged)
     Q_PROPERTY(bool currentIsExternal READ currentIsExternal NOTIFY currentChanged)
+    Q_PROPERTY(bool currentRawMode READ currentRawMode WRITE setCurrentRawMode NOTIFY rawModeChanged)
     Q_PROPERTY(int currentIndex READ currentIndex NOTIFY currentChanged)
     Q_PROPERTY(int count READ count NOTIFY listChanged)
     Q_PROPERTY(int wordCount READ wordCount NOTIFY statsChanged)
@@ -42,6 +43,10 @@ public:
     QString currentName() const { return m_current ? m_current->fileName() : QString(); }
     QString currentTitle() const { return m_current ? m_current->title() : QString(); }
     bool currentIsExternal() const;
+    bool currentRawMode() const;
+    void setCurrentRawMode(bool raw);
+    Q_INVOKABLE bool toggleCurrentRawMode();
+    Q_INVOKABLE bool isRawMode(const QString &path) const;
     int currentIndex() const;
     int count() const { return m_openExternalPaths.size() + m_notePaths.size(); }
     int wordCount() const { return m_current ? m_current->wordCount() : 0; }
@@ -90,6 +95,7 @@ signals:
     void listChanged();
     void statsChanged();
     void directoryChanged();
+    void rawModeChanged();
 
 private:
     bool isInNotesDirectory(const QString &path) const;
@@ -114,6 +120,7 @@ private:
     QHash<QQuickTextDocument *, NoteEditor *> m_editors;
     QStringList m_notePaths;
     QStringList m_openExternalPaths;
+    QSet<QString> m_rawPaths;
     QFileSystemWatcher m_watcher;
     QSet<QString> m_watchedPaths;
     QTimer m_rescan;

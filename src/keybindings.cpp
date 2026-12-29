@@ -16,6 +16,7 @@ const QVariantMap defaults{
     {QStringLiteral("find"), QStringLiteral("Ctrl+F")},
     {QStringLiteral("replace"), QStringLiteral("Ctrl+H")},
     {QStringLiteral("toggle_sidebar"), QStringLiteral("Ctrl+\\")},
+    {QStringLiteral("toggle_raw"), QStringLiteral("Ctrl+Shift+M")},
     {QStringLiteral("older_note"), QStringLiteral("Alt+Up")},
     {QStringLiteral("newer_note"), QStringLiteral("Alt+Down")},
     {QStringLiteral("settings"), QStringLiteral("Ctrl+,")},

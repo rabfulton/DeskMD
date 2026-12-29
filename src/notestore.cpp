@@ -139,6 +139,34 @@ bool NoteStore::currentIsExternal() const {
     return m_current && !isInNotesDirectory(m_current->path());
 }
 
+bool NoteStore::isRawMode(const QString &path) const {
+    return !path.isEmpty() && m_rawPaths.contains(normalizeLocalPath(path));
+}
+
+bool NoteStore::currentRawMode() const {
+    return m_current && m_rawPaths.contains(m_current->path());
+}
+
+void NoteStore::setCurrentRawMode(bool raw) {
+    if (!m_current) return;
+    const QString path = m_current->path();
+    const bool wasRaw = m_rawPaths.contains(path);
+    if (raw == wasRaw) return;
+    if (raw) m_rawPaths.insert(path);
+    else m_rawPaths.remove(path);
+    for (auto *editor : m_editors) {
+        if (editor) editor->setFoldSoftBreaks(!raw);
+    }
+    scheduleSaveSession();
+    emit rawModeChanged();
+}
+
+bool NoteStore::toggleCurrentRawMode() {
+    if (!m_current) return false;
+    setCurrentRawMode(!currentRawMode());
+    return currentRawMode();
+}
+
 QStringList NoteStore::orderedPaths() const {
     QStringList all = m_openExternalPaths;
     all.append(m_notePaths);
@@ -259,6 +287,12 @@ void NoteStore::loadSession() {
             m_openExternalPaths.append(normalized);
         }
     }
+    const QStringList savedRaw = session.value(QStringLiteral("rawFiles")).toStringList();
+    m_rawPaths.clear();
+    for (const auto &raw : savedRaw) {
+        const QString normalized = normalizeLocalPath(raw);
+        if (!normalized.isEmpty()) m_rawPaths.insert(normalized);
+    }
 }
 
 void NoteStore::scheduleSaveSession() {
@@ -269,6 +303,13 @@ void NoteStore::saveSession() const {
     if (m_directory.isEmpty()) return;
     QSettings session(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("deskmd"), QStringLiteral("session"));
     session.setValue(QStringLiteral("openExternalFiles"), m_openExternalPaths);
+    QStringList trackedRaw;
+    const QStringList tracked = orderedPaths();
+    for (const auto &p : m_rawPaths) {
+        if (tracked.contains(p)) trackedRaw.append(p);
+    }
+    trackedRaw.sort();
+    session.setValue(QStringLiteral("rawFiles"), trackedRaw);
     if (m_current) {
         session.setValue(QStringLiteral("lastActivePath"), m_current->path());
     }
@@ -340,11 +381,17 @@ void NoteStore::watchFiles() {
         const QString parent = QFileInfo(path).absolutePath();
         if (QFile::exists(parent)) desired.insert(parent);
     }
-    if (desired == m_watchedPaths) return;
 
-    const auto toRemove = (m_watchedPaths - desired).values();
+    // Query QFileSystemWatcher's live set so paths dropped by inotify after an
+    // atomic rename-over-target save are automatically re-watched.
+    QSet<QString> active;
+    for (const auto &f : m_watcher.files()) active.insert(f);
+    for (const auto &d : m_watcher.directories()) active.insert(d);
+    if (desired == active) return;
+
+    const auto toRemove = (active - desired).values();
     if (!toRemove.isEmpty()) m_watcher.removePaths(toRemove);
-    const auto toAdd = (desired - m_watchedPaths).values();
+    const auto toAdd = (desired - active).values();
     if (!toAdd.isEmpty()) m_watcher.addPaths(toAdd);
     m_watchedPaths = desired;
 }
@@ -401,6 +448,7 @@ bool NoteStore::activatePath(const QString &path) {
     clearError();
     scheduleSaveSession();
     emit currentChanged();
+    emit rawModeChanged();
     emit textChanged();
     emit dirtyChanged();
     emit statsChanged();
@@ -446,6 +494,13 @@ bool NoteStore::refresh() {
         }
     }
 
+    // Prune raw-mode flags for files no longer tracked in the sidebar.
+    const QStringList tracked = orderedPaths();
+    for (auto it = m_rawPaths.begin(); it != m_rawPaths.end();) {
+        if (!tracked.contains(*it)) it = m_rawPaths.erase(it);
+        else ++it;
+    }
+
     watchFiles();
 
     const QStringList all = orderedPaths();
@@ -484,7 +539,7 @@ bool NoteStore::refresh() {
 void NoteStore::attachEditor(QQuickTextDocument *editor) {
     if (!editor || !m_current) return;
     if (auto *previous = m_editors.take(editor)) delete previous;
-    auto *attachment = new NoteEditor(editor, m_current);
+    auto *attachment = new NoteEditor(editor, m_current, !currentRawMode());
     m_editors.insert(editor, attachment);
     connect(attachment, &QObject::destroyed, this, [this, editor, attachment] {
         if (m_editors.value(editor) == attachment) m_editors.remove(editor);
@@ -591,27 +646,41 @@ bool NoteStore::closeOpenFile(const QString &path, bool force) {
     const int idx = m_openExternalPaths.indexOf(normalized);
     if (idx < 0) return false;
 
+    const bool existsOnDisk = QFileInfo::exists(normalized);
     if (auto *doc = m_documents.value(normalized)) {
-        if (doc->dirty() && !force && !doc->save(false)) {
+        if (doc->dirty() && !force && existsOnDisk && !doc->save(false)) {
             return false;
         }
     }
 
     const bool wasActive = (m_current && m_current->path() == normalized);
     m_openExternalPaths.removeAt(idx);
+    m_rawPaths.remove(normalized);
     if (auto *doc = m_documents.take(normalized)) {
         if (m_current == doc) m_current = nullptr;
         doc->deleteLater();
     }
+    clearError();
     watchFiles();
     saveSession();
 
-    if (wasActive) {
+    if (wasActive || !m_current) {
         const QStringList all = orderedPaths();
         if (!all.isEmpty()) {
-            const int next = qMin(idx, all.size() - 1);
-            return activatePath(all.at(next));
+            // Prefer the nearest existing document so another missing file never stalls switching.
+            const int start = qMin(idx, int(all.size()) - 1);
+            for (int offset = 0; offset < all.size(); ++offset) {
+                const int forward = start + offset;
+                if (forward < all.size() && QFileInfo::exists(all.at(forward))) {
+                    return activatePath(all.at(forward));
+                }
+                const int backward = start - offset;
+                if (offset > 0 && backward >= 0 && QFileInfo::exists(all.at(backward))) {
+                    return activatePath(all.at(backward));
+                }
+            }
         }
+        emit listChanged();
         return newNote();
     }
     emit listChanged();
@@ -670,6 +739,9 @@ bool NoteStore::renameNote(const QString &path, const QString &newName) {
         if (m_current == oldDoc) m_current = nullptr;
         oldDoc->deleteLater();
     }
+    if (m_rawPaths.remove(normalized)) {
+        m_rawPaths.insert(target);
+    }
     const int idx = m_notePaths.indexOf(normalized);
     if (idx >= 0) m_notePaths[idx] = target;
     else m_notePaths.prepend(target);
@@ -677,6 +749,7 @@ bool NoteStore::renameNote(const QString &path, const QString &newName) {
     if (wasCurrent) {
         return activatePath(target);
     }
+    scheduleSaveSession();
     emit listChanged();
     return true;
 }
@@ -703,11 +776,13 @@ bool NoteStore::deleteNote(const QString &path) {
     const bool wasCurrent = m_current && m_current->path() == normalized;
     const int idx = m_notePaths.indexOf(normalized);
     if (idx >= 0) m_notePaths.removeAt(idx);
+    m_rawPaths.remove(normalized);
     if (auto *oldDoc = m_documents.take(normalized)) {
         if (m_current == oldDoc) m_current = nullptr;
         oldDoc->deleteLater();
     }
     watchFiles();
+    saveSession();
     if (wasCurrent) {
         if (!m_notePaths.isEmpty()) {
             return activatePath(m_notePaths.at(qMin(qMax(0, idx), m_notePaths.size() - 1)));
