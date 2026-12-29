@@ -5,7 +5,10 @@ import QtQuick.Layouts
 Dialog {
     id: root
     required property var theme
+    property string mermaidPath: ""
     signal browseNotesFolderRequested()
+
+    onOpened: mermaidPath = Settings.mermaidRendererPath()
 
     title: "DeskMD Settings"
     modal: true
@@ -196,6 +199,28 @@ Dialog {
             text: "Load remote images (http/https) inside notes"
             checked: Settings.loadRemoteImages
             onToggled: Settings.loadRemoteImages = checked
+        }
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: 2
+
+            CheckBox {
+                text: "Render Mermaid diagrams (uses local mmdr)"
+                checked: Settings.renderMermaid
+                onToggled: Settings.renderMermaid = checked
+            }
+
+            Text {
+                Layout.fillWidth: true
+                Layout.leftMargin: 28
+                elide: Text.ElideMiddle
+                color: root.theme.secondary
+                font.pixelSize: 11
+                text: root.mermaidPath !== ""
+                    ? "Detected: " + root.mermaidPath
+                    : "mmdr not found in PATH — install mermaid-rs-renderer to render diagrams"
+            }
         }
 
         CheckBox {

@@ -24,9 +24,11 @@ struct ImageMeta {
     QString href;
     int displayWidth = 0;
     int displayHeight = 0;
+    int editPosition = -1;
     bool blocked = false;
     bool loading = false;
     bool missing = false;
+    bool isDiagram = false;
 };
 struct TableRowMeta {
     bool isHeader = false;
@@ -40,6 +42,10 @@ struct BlockData : QTextBlockUserData {
     bool code = false;
     bool inTable = false;
     bool inFrontMatter = false;
+    bool inMermaid = false;
+    bool mermaidCollapsed = false;
+    int mermaidStartBlock = -1;
+    int mermaidEndBlock = -1;
     int quoteDepth = 0;
     QString alertKind;
     QList<Span> hidden;
@@ -311,6 +317,10 @@ MarkdownHighlighter::MarkdownHighlighter(QObject *parent) : QSyntaxHighlighter(p
         rehighlight();
         scheduleDecorationsUpdate();
     });
+    connect(&m_mermaid, &MermaidHelper::diagramReady, this, [this](const QString &) {
+        scheduleRehighlight();
+        scheduleDecorationsUpdate();
+    });
 }
 
 void MarkdownHighlighter::setTextDocument(QQuickTextDocument *document) {
@@ -452,6 +462,48 @@ void MarkdownHighlighter::setInlineCodeColor(const QColor &color) {
     emit paletteChanged();
 }
 
+void MarkdownHighlighter::setTextColor(const QColor &color) {
+    if (color == m_textColor) return;
+    m_textColor = color;
+    if (m_renderMermaid) scheduleRehighlight();
+    emit paletteChanged();
+}
+
+void MarkdownHighlighter::setSurfaceColor(const QColor &color) {
+    if (color == m_surfaceColor) return;
+    m_surfaceColor = color;
+    if (m_renderMermaid) scheduleRehighlight();
+    emit paletteChanged();
+}
+
+void MarkdownHighlighter::setEditorBackground(const QColor &color) {
+    if (color == m_editorBackground) return;
+    m_editorBackground = color;
+    if (m_renderMermaid) scheduleRehighlight();
+    emit paletteChanged();
+}
+
+void MarkdownHighlighter::setWindowBackground(const QColor &color) {
+    if (color == m_windowBackground) return;
+    m_windowBackground = color;
+    if (m_renderMermaid) scheduleRehighlight();
+    emit paletteChanged();
+}
+
+void MarkdownHighlighter::setCodeBorderColor(const QColor &color) {
+    if (color == m_codeBorderColor) return;
+    m_codeBorderColor = color;
+    if (m_renderMermaid) scheduleRehighlight();
+    emit paletteChanged();
+}
+
+void MarkdownHighlighter::setFontFamily(const QString &family) {
+    if (family == m_fontFamily) return;
+    m_fontFamily = family;
+    if (m_renderMermaid) scheduleRehighlight();
+    emit paletteChanged();
+}
+
 void MarkdownHighlighter::setSearchHighlight(const QColor &color) {
     if (color == m_searchHighlight) return;
     m_searchHighlight = color;
@@ -501,6 +553,7 @@ void MarkdownHighlighter::setDocumentDirectory(const QString &directory) {
     if (directory == m_documentDirectory) return;
     m_documentDirectory = directory;
     m_images.cancelRemoteFetches();
+    m_mermaid.cancelPending();
     emit layoutChanged();
     if (document() && document()->characterCount() > 1) {
         rehighlight();
@@ -511,6 +564,7 @@ void MarkdownHighlighter::setDocumentDirectoryQuiet(const QString &directory) {
     if (directory == m_documentDirectory) return;
     m_documentDirectory = directory;
     m_images.cancelRemoteFetches();
+    m_mermaid.cancelPending();
     emit layoutChanged();
 }
 
@@ -522,6 +576,34 @@ void MarkdownHighlighter::setLoadRemoteImages(bool enabled) {
     if (document() && document()->characterCount() > 1) {
         rehighlight();
     }
+}
+
+void MarkdownHighlighter::setRenderMermaid(bool enabled) {
+    if (enabled == m_renderMermaid) return;
+    m_renderMermaid = enabled;
+    if (!enabled) m_mermaid.cancelPending();
+    emit layoutChanged();
+    if (document() && document()->characterCount() > 1) {
+        rehighlight();
+    }
+}
+
+MermaidHelper::ThemePalette MarkdownHighlighter::mermaidPalette() const {
+    MermaidHelper::ThemePalette pal;
+    pal.dark = m_darkTheme;
+    pal.background = m_editorBackground.isValid() ? m_editorBackground
+        : (m_darkTheme ? QColor(QStringLiteral("#121417")) : QColor(QStringLiteral("#ffffff")));
+    pal.surface = m_surfaceColor.isValid() ? m_surfaceColor
+        : (m_darkTheme ? QColor(QStringLiteral("#21252d")) : QColor(QStringLiteral("#e9edf3")));
+    pal.secondary = m_codeBackground.isValid() ? m_codeBackground : pal.surface;
+    pal.tertiary = m_windowBackground.isValid() ? m_windowBackground : pal.background;
+    pal.text = m_textColor.isValid() ? m_textColor
+        : (m_darkTheme ? QColor(QStringLiteral("#d4dae4")) : QColor(QStringLiteral("#24292f")));
+    pal.accent = m_accent;
+    pal.border = m_codeBorderColor.isValid() ? m_codeBorderColor : m_muted;
+    pal.fontFamily = m_fontFamily;
+    pal.fontSize = qBound(11, m_fontSize - 1, 20);
+    return pal;
 }
 
 void MarkdownHighlighter::setRawMode(bool enabled) {
@@ -827,6 +909,13 @@ void MarkdownHighlighter::rehighlightTableAround(const QTextBlock &block) {
         }
         return;
     }
+    if (const auto *info = data(block); info && info->inMermaid && info->mermaidStartBlock >= 0 && info->mermaidEndBlock >= info->mermaidStartBlock) {
+        for (int n = info->mermaidStartBlock; n <= info->mermaidEndBlock; ++n) {
+            const auto b = document()->findBlockByNumber(n);
+            if (b.isValid()) rehighlightBlock(b);
+        }
+        return;
+    }
     const TableRange range = findTableRange(block);
     if (!range.valid) {
         rehighlightBlock(block);
@@ -850,7 +939,8 @@ void MarkdownHighlighter::setCursorPosition(int position) {
             if (!b.isValid()) return false;
             if (m_frontMatterEnd >= 0 && b.blockNumber() <= m_frontMatterEnd) return true;
             const auto *info = data(b);
-            if (info && (info->inTable || info->inFrontMatter || info->decoration == QLatin1String("image")
+            if (info && (info->inTable || info->inFrontMatter || info->inMermaid
+                         || info->decoration == QLatin1String("image")
                          || info->decoration == QLatin1String("rule") || !info->alertKind.isEmpty())) return true;
             const QString t = b.text();
             if (t.contains(QLatin1Char('|')) || t.contains(QLatin1String("![")) || t.contains(QLatin1String("[!"))) return true;
@@ -984,9 +1074,11 @@ MarkdownHighlighter::DecorationBuckets MarkdownHighlighter::computeBuckets() con
                 map.insert(QStringLiteral("href"), info->image.href);
                 map.insert(QStringLiteral("displayWidth"), info->image.displayWidth);
                 map.insert(QStringLiteral("displayHeight"), info->image.displayHeight);
+                map.insert(QStringLiteral("editPosition"), info->image.editPosition >= 0 ? info->image.editPosition : anchorPos);
                 map.insert(QStringLiteral("blocked"), info->image.blocked);
                 map.insert(QStringLiteral("loading"), info->image.loading);
                 map.insert(QStringLiteral("missing"), info->image.missing);
+                map.insert(QStringLiteral("isDiagram"), info->image.isDiagram);
                 out.images.append(map);
                 out.all.append(map);
             } else if (kind == QLatin1String("tableRow")) {
@@ -1572,10 +1664,88 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
             if (const auto *prev = data(currentBlock().previous())) {
                 info->language = prev->language;
                 info->scanState = prev->scanState;
+                info->inMermaid = prev->inMermaid;
+                info->mermaidStartBlock = prev->mermaidStartBlock;
+                info->mermaidEndBlock = prev->mermaidEndBlock;
+                info->mermaidCollapsed = prev->mermaidCollapsed;
+            }
+            if (info->mermaidCollapsed) {
+                hide(0, text.size());
+                scheduleDecorationsUpdate();
+                return;
             }
         } else {
             setCurrentBlockState((length << 2) | type);
             info->language = match.captured(2).trimmed().toLower();
+            if (m_renderMermaid && info->language == QLatin1String("mermaid")) {
+                // Scan forward for the matching closing fence to collect diagram source.
+                QStringList bodyLines;
+                QTextBlock endBlock;
+                for (auto b = currentBlock().next(); b.isValid(); b = b.next()) {
+                    const QString bText = b.text();
+                    if (bText.contains(QLatin1Char('`')) || bText.contains(QLatin1Char('~'))) {
+                        const auto cm = fence.match(bText);
+                        if (cm.hasMatch()) {
+                            const int ct = cm.captured(1).startsWith(QLatin1Char('`')) ? 1 : 2;
+                            if (ct == type && cm.capturedLength(1) >= length && cm.captured(2).trimmed().isEmpty()) {
+                                endBlock = b;
+                                break;
+                            }
+                        }
+                    }
+                    bodyLines.append(bText);
+                }
+                const QString mermaidSource = bodyLines.join(QLatin1Char('\n'));
+                if (endBlock.isValid() && !mermaidSource.trimmed().isEmpty()) {
+                    const int startNum = currentBlock().blockNumber();
+                    const int endNum = endBlock.blockNumber();
+                    info->inMermaid = true;
+                    info->mermaidStartBlock = startNum;
+                    info->mermaidEndBlock = endNum;
+                    const bool mermaidActive = cursorBlock.isValid()
+                        && cursorBlock.blockNumber() >= startNum
+                        && cursorBlock.blockNumber() <= endNum;
+                    if (!mermaidActive) {
+                        const auto resolved = m_mermaid.resolve(mermaidSource, mermaidPalette(), true);
+                        if (resolved.valid && resolved.naturalSize.isValid()) {
+                            const int availWidth = qMax(140, m_editorWidth - 32);
+                            const double natW = resolved.naturalSize.width();
+                            const double natH = resolved.naturalSize.height();
+                            const double scaleW = std::min(1.0, double(availWidth) / std::max(1.0, natW));
+                            int dispW = qMax(24, int(std::round(natW * scaleW)));
+                            int dispH = qMax(24, int(std::round(natH * scaleW)));
+                            constexpr int kMaxDiagramHeight = 640;
+                            if (dispH > kMaxDiagramHeight) {
+                                const double scaleH = double(kMaxDiagramHeight) / double(dispH);
+                                dispH = kMaxDiagramHeight;
+                                dispW = qMax(24, int(std::round(dispW * scaleH)));
+                            }
+                            info->mermaidCollapsed = true;
+                            info->decoration = QStringLiteral("image");
+                            info->decorationOffset = 0;
+                            info->image.alt = QStringLiteral("Mermaid diagram");
+                            info->image.url = resolved.url;
+                            info->image.localPath = resolved.localPath;
+                            info->image.displayWidth = dispW;
+                            info->image.displayHeight = dispH;
+                            info->image.editPosition = currentBlock().next().position();
+                            info->image.isDiagram = true;
+
+                            const int hiddenLines = endNum - startNum;
+                            const int spacerPx = qMax(24, dispH + 8 - qMin(dispH / 2, hiddenLines));
+                            QTextCharFormat spacer;
+                            spacer.setProperty(QTextFormat::FontPixelSize, spacerPx);
+                            spacer.setForeground(Qt::transparent);
+                            spacer.setBackground(Qt::transparent);
+                            setFormat(0, 1, spacer);
+                            if (text.size() > 1) hide(1, text.size() - 1);
+                            info->hidden.prepend({0, 1});
+                            scheduleDecorationsUpdate();
+                            return;
+                        }
+                    }
+                }
+            }
         }
         setFormat(0, text.size(), m_codeFormat);
         if (isFence) {

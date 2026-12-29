@@ -1465,6 +1465,92 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(window, "ensureFileDialogs", Q_RETURN_ARG(QVariant, dialogs)));
         QVERIFY(dialogs.value<QObject *>() != nullptr);
     }
+
+    void mermaidSettingDefaultsOffAndRendersWhenEnabled() {
+        {
+            AppSettings settings;
+            QVERIFY(!settings.renderMermaid());
+            settings.setRenderMermaid(true);
+            QVERIFY(settings.renderMermaid());
+        }
+        {
+            AppSettings reloaded;
+            QVERIFY(reloaded.renderMermaid());
+        }
+
+        const QString source =
+            "# Diagrams\n\n"
+            "```mermaid\n"
+            "flowchart LR\n"
+            "  A[Start] --> B[End]\n"
+            "```\n\n"
+            "After diagram\n";
+
+        QTextDocument doc;
+        doc.setPlainText(source);
+        MarkdownHighlighter hl;
+        hl.setDocument(&doc);
+        hl.setEditorWidth(700);
+        hl.setCursorPosition(0);
+        hl.setDarkTheme(true);
+        hl.setEditorBackground(QColor("#171a2d"));
+        hl.setSurfaceColor(QColor("#222742"));
+        hl.setTextColor(QColor("#c2ccf5"));
+        hl.setAccent(QColor("#7aa2f7"));
+        hl.rehighlight();
+        QCoreApplication::processEvents();
+
+        // Disabled by default: renders as a regular fenced code block.
+        QCOMPARE(hl.images().size(), 0);
+        QCOMPARE(hl.codeBlocks().size(), 1);
+        QCOMPARE(hl.codeBlocks().first().toMap()["language"].toString(), QString("mermaid"));
+
+        if (MermaidHelper::findRendererExecutable().isEmpty()) {
+            QSKIP("mmdr not installed; skipping live Mermaid SVG render assertion");
+        }
+
+        // Enable Mermaid rendering: cursor is on line 0 (outside block), so mmdr renders an SVG.
+        hl.setRenderMermaid(true);
+        QTRY_COMPARE_WITH_TIMEOUT(hl.images().size(), 1, 5000);
+        QCOMPARE(hl.codeBlocks().size(), 0);
+        const auto diag = hl.images().first().toMap();
+        QVERIFY(diag["isDiagram"].toBool());
+        QVERIFY(diag["url"].toString().startsWith("file://"));
+        QVERIFY(diag["displayWidth"].toInt() > 40);
+        QVERIFY(diag["displayHeight"].toInt() > 20);
+        QCOMPARE(doc.toPlainText(), source);
+        QVERIFY(!doc.isUndoAvailable());
+
+        // Verify generated SVG picked up the configured theme colors and flattened <tspan> for QtSvg.
+        const QByteArray svgBytes = read(diag["localPath"].toString());
+        QVERIFY(svgBytes.contains("<svg"));
+        QVERIFY(!svgBytes.contains("<tspan"));
+        QVERIFY(svgBytes.contains("#171a2d") || svgBytes.contains("#7aa2f7"));
+
+        // Moving cursor inside the Mermaid block reveals raw editable source.
+        hl.setCursorPosition(source.indexOf("flowchart LR"));
+        QCoreApplication::processEvents();
+        QCOMPARE(hl.images().size(), 0);
+        QCOMPARE(hl.codeBlocks().size(), 1);
+
+        // Moving cursor back outside restores the cached SVG immediately.
+        hl.setCursorPosition(0);
+        QCoreApplication::processEvents();
+        QCOMPARE(hl.images().size(), 1);
+        QCOMPARE(hl.images().first().toMap()["localPath"].toString(), diag["localPath"].toString());
+
+        // Switching theme color produces a fresh themed SVG.
+        hl.setDarkTheme(false);
+        hl.setEditorBackground(QColor("#fdf6e3"));
+        hl.setSurfaceColor(QColor("#e6dfc9"));
+        hl.setTextColor(QColor("#3f535a"));
+        hl.setAccent(QColor("#1e74b5"));
+        QTRY_VERIFY_WITH_TIMEOUT(
+            hl.images().size() == 1 && hl.images().first().toMap()["localPath"].toString() != diag["localPath"].toString(),
+            5000);
+        const QByteArray lightSvg = read(hl.images().first().toMap()["localPath"].toString());
+        QVERIFY(lightSvg.contains("#fdf6e3") || lightSvg.contains("#1e74b5"));
+    }
 };
 
 QTEST_MAIN(BackendTest)

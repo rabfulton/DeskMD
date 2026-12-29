@@ -15,6 +15,7 @@ add_library(deskmd_core STATIC
     src/highlighter.cpp
     src/imagehelper.cpp
     src/keybindings.cpp
+    src/mermaidhelper.cpp
     src/notedocument.cpp
     src/noteeditor.cpp
     src/notestore.cpp

@@ -1,4 +1,5 @@
 #include "settings.h"
+#include "mermaidhelper.h"
 
 #include <QDir>
 #include <QGuiApplication>
@@ -55,6 +56,7 @@ AppSettings::AppSettings(QObject *parent) : QObject(parent) {
     m_themeMode = normalizeThemeMode(mode);
     m_readableWidth = s.value(QStringLiteral("readableWidth"), true).toBool();
     m_loadRemoteImages = s.value(QStringLiteral("loadRemoteImages"), false).toBool();
+    m_renderMermaid = s.value(QStringLiteral("renderMermaid"), false).toBool();
     m_sidebarVisible = s.value(QStringLiteral("sidebarVisible"), true).toBool();
     m_sidebarWidth = qBound(180, s.value(QStringLiteral("sidebarWidth"), 260).toInt(), 520);
     m_showToolbar = s.value(QStringLiteral("showToolbar"), true).toBool();
@@ -84,6 +86,7 @@ void AppSettings::save() {
     s.setValue(QStringLiteral("themeMode"), m_themeMode);
     s.setValue(QStringLiteral("readableWidth"), m_readableWidth);
     s.setValue(QStringLiteral("loadRemoteImages"), m_loadRemoteImages);
+    s.setValue(QStringLiteral("renderMermaid"), m_renderMermaid);
     s.setValue(QStringLiteral("sidebarVisible"), m_sidebarVisible);
     s.setValue(QStringLiteral("sidebarWidth"), m_sidebarWidth);
     s.setValue(QStringLiteral("showToolbar"), m_showToolbar);
@@ -133,6 +136,17 @@ void AppSettings::setLoadRemoteImages(bool enabled) {
     m_loadRemoteImages = enabled;
     save();
     emit changed();
+}
+
+void AppSettings::setRenderMermaid(bool enabled) {
+    if (enabled == m_renderMermaid) return;
+    m_renderMermaid = enabled;
+    save();
+    emit changed();
+}
+
+QString AppSettings::mermaidRendererPath() const {
+    return MermaidHelper::findRendererExecutable(QStringLiteral("mmdr"));
 }
 
 void AppSettings::setSidebarVisible(bool visible) {

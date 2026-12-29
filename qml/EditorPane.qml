@@ -405,6 +405,7 @@ Rectangle {
                             cursorPosition: editor.cursorPosition
                             editorWidth: Math.round(editor.width)
                             loadRemoteImages: Settings.loadRemoteImages
+                            renderMermaid: Settings.renderMermaid
                             rawMode: Notes.currentRawMode
                             darkTheme: root.theme.isDark
                             accent: root.theme.accent
@@ -413,6 +414,12 @@ Rectangle {
                             muted: root.theme.secondary
                             codeBackground: root.theme.codeBg
                             inlineCodeColor: root.theme.inlineCodeText
+                            textColor: root.theme.text
+                            surfaceColor: root.theme.surfaceBg
+                            editorBackground: root.theme.editorBg
+                            windowBackground: root.theme.windowBg
+                            codeBorderColor: root.theme.codeBorder
+                            fontFamily: root.theme.fontFamily
                             searchHighlight: root.theme.searchBg
                             activeSearchHighlight: root.theme.activeSearchBg
                             fontSize: Settings.fontSize
@@ -667,8 +674,9 @@ Rectangle {
                                 radius: root.theme.radius
                                 color: (modelData.blocked || modelData.loading || modelData.missing)
                                     ? root.theme.surfaceBg : "transparent"
-                                border.width: (modelData.blocked || modelData.loading || modelData.missing || imgMouse.containsMouse) ? 1 : 0
-                                border.color: imgMouse.containsMouse ? root.theme.accent : root.theme.border
+                                border.width: (modelData.blocked || modelData.loading || modelData.missing || modelData.isDiagram || imgMouse.containsMouse) ? 1 : 0
+                                border.color: imgMouse.containsMouse ? root.theme.accent
+                                    : (modelData.isDiagram ? root.theme.codeBorder : root.theme.border)
                                 clip: true
 
                                 Image {
@@ -723,7 +731,9 @@ Rectangle {
                                         anchors.centerIn: parent
                                         color: "#ffffff"
                                         font.pixelSize: 11
-                                        text: imageFrame.modelData.href !== ""
+                                        text: imageFrame.modelData.isDiagram
+                                            ? "Click to edit diagram · Ctrl+Click to open SVG"
+                                            : imageFrame.modelData.href !== ""
                                             ? "Click to edit · Ctrl+Click to open link"
                                             : "Click to edit · Ctrl+Click to open image"
                                     }
@@ -746,7 +756,9 @@ Rectangle {
                                             if (target !== "") Qt.openUrlExternally(target)
                                             return
                                         }
-                                        editor.cursorPosition = imageFrame.modelData.position
+                                        editor.cursorPosition = imageFrame.modelData.editPosition !== undefined
+                                            ? imageFrame.modelData.editPosition
+                                            : imageFrame.modelData.position
                                         editor.forceActiveFocus()
                                     }
                                 }

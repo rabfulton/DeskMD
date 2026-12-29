@@ -13,6 +13,7 @@ class AppSettings : public QObject {
     Q_PROPERTY(QString themeMode READ themeMode WRITE setThemeMode NOTIFY changed)
     Q_PROPERTY(bool readableWidth READ readableWidth WRITE setReadableWidth NOTIFY changed)
     Q_PROPERTY(bool loadRemoteImages READ loadRemoteImages WRITE setLoadRemoteImages NOTIFY changed)
+    Q_PROPERTY(bool renderMermaid READ renderMermaid WRITE setRenderMermaid NOTIFY changed)
     Q_PROPERTY(bool sidebarVisible READ sidebarVisible WRITE setSidebarVisible NOTIFY changed)
     Q_PROPERTY(int sidebarWidth READ sidebarWidth WRITE setSidebarWidth NOTIFY changed)
     Q_PROPERTY(bool showToolbar READ showToolbar WRITE setShowToolbar NOTIFY changed)
@@ -37,6 +38,10 @@ public:
 
     bool loadRemoteImages() const { return m_loadRemoteImages; }
     void setLoadRemoteImages(bool enabled);
+
+    bool renderMermaid() const { return m_renderMermaid; }
+    void setRenderMermaid(bool enabled);
+    Q_INVOKABLE QString mermaidRendererPath() const;
 
     bool sidebarVisible() const { return m_sidebarVisible; }
     void setSidebarVisible(bool visible);
@@ -73,6 +78,7 @@ private:
     QString m_themeMode = QStringLiteral("system");
     bool m_readableWidth = true;
     bool m_loadRemoteImages = false;
+    bool m_renderMermaid = false;
     bool m_sidebarVisible = true;
     int m_sidebarWidth = 260;
     QSize m_windowSize;

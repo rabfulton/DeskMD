@@ -8,6 +8,7 @@
 #include <QVariantList>
 #include <QVariantMap>
 #include "imagehelper.h"
+#include "mermaidhelper.h"
 
 class MarkdownHighlighter : public QSyntaxHighlighter {
     Q_OBJECT
@@ -17,6 +18,12 @@ class MarkdownHighlighter : public QSyntaxHighlighter {
     Q_PROPERTY(QColor muted READ muted WRITE setMuted NOTIFY paletteChanged)
     Q_PROPERTY(QColor codeBackground READ codeBackground WRITE setCodeBackground NOTIFY paletteChanged)
     Q_PROPERTY(QColor inlineCodeColor READ inlineCodeColor WRITE setInlineCodeColor NOTIFY paletteChanged)
+    Q_PROPERTY(QColor textColor READ textColor WRITE setTextColor NOTIFY paletteChanged)
+    Q_PROPERTY(QColor surfaceColor READ surfaceColor WRITE setSurfaceColor NOTIFY paletteChanged)
+    Q_PROPERTY(QColor editorBackground READ editorBackground WRITE setEditorBackground NOTIFY paletteChanged)
+    Q_PROPERTY(QColor windowBackground READ windowBackground WRITE setWindowBackground NOTIFY paletteChanged)
+    Q_PROPERTY(QColor codeBorderColor READ codeBorderColor WRITE setCodeBorderColor NOTIFY paletteChanged)
+    Q_PROPERTY(QString fontFamily READ fontFamily WRITE setFontFamily NOTIFY paletteChanged)
     Q_PROPERTY(QColor searchHighlight READ searchHighlight WRITE setSearchHighlight NOTIFY paletteChanged)
     Q_PROPERTY(QColor activeSearchHighlight READ activeSearchHighlight WRITE setActiveSearchHighlight NOTIFY paletteChanged)
     Q_PROPERTY(int fontSize READ fontSize WRITE setFontSize NOTIFY paletteChanged)
@@ -26,6 +33,7 @@ class MarkdownHighlighter : public QSyntaxHighlighter {
     Q_PROPERTY(int editorWidth READ editorWidth WRITE setEditorWidth NOTIFY layoutChanged)
     Q_PROPERTY(QString documentDirectory READ documentDirectory WRITE setDocumentDirectory NOTIFY layoutChanged)
     Q_PROPERTY(bool loadRemoteImages READ loadRemoteImages WRITE setLoadRemoteImages NOTIFY layoutChanged)
+    Q_PROPERTY(bool renderMermaid READ renderMermaid WRITE setRenderMermaid NOTIFY layoutChanged)
     Q_PROPERTY(bool rawMode READ rawMode WRITE setRawMode NOTIFY rawModeChanged)
     Q_PROPERTY(bool darkTheme READ darkTheme WRITE setDarkTheme NOTIFY paletteChanged)
     Q_PROPERTY(QVariantList decorations READ decorations NOTIFY decorationsChanged)
@@ -51,6 +59,12 @@ public:
     QColor muted() const { return m_muted; }
     QColor codeBackground() const { return m_codeBackground; }
     QColor inlineCodeColor() const { return m_inlineCodeColor; }
+    QColor textColor() const { return m_textColor; }
+    QColor surfaceColor() const { return m_surfaceColor; }
+    QColor editorBackground() const { return m_editorBackground; }
+    QColor windowBackground() const { return m_windowBackground; }
+    QColor codeBorderColor() const { return m_codeBorderColor; }
+    QString fontFamily() const { return m_fontFamily; }
     QColor searchHighlight() const { return m_searchHighlight; }
     QColor activeSearchHighlight() const { return m_activeSearchHighlight; }
     int fontSize() const { return m_fontSize; }
@@ -59,6 +73,12 @@ public:
     void setMuted(const QColor &color);
     void setCodeBackground(const QColor &color);
     void setInlineCodeColor(const QColor &color);
+    void setTextColor(const QColor &color);
+    void setSurfaceColor(const QColor &color);
+    void setEditorBackground(const QColor &color);
+    void setWindowBackground(const QColor &color);
+    void setCodeBorderColor(const QColor &color);
+    void setFontFamily(const QString &family);
     void setSearchHighlight(const QColor &color);
     void setActiveSearchHighlight(const QColor &color);
     void setFontSize(int size);
@@ -77,6 +97,9 @@ public:
 
     bool loadRemoteImages() const { return m_loadRemoteImages; }
     void setLoadRemoteImages(bool enabled);
+
+    bool renderMermaid() const { return m_renderMermaid; }
+    void setRenderMermaid(bool enabled);
 
     bool rawMode() const { return m_rawMode; }
     void setRawMode(bool enabled);
@@ -177,6 +200,7 @@ private:
     DecorationBuckets computeBuckets() const;
     void rehighlightTableAround(const QTextBlock &block);
     void refreshDocumentMeta();
+    MermaidHelper::ThemePalette mermaidPalette() const;
     int frontMatterEndBlock() const { return m_frontMatterEnd; }
 
     QPointer<QQuickTextDocument> m_quickDocument;
@@ -185,6 +209,12 @@ private:
     QColor m_muted{QStringLiteral("#707880")};
     QColor m_codeBackground{QStringLiteral("#24283b")};
     QColor m_inlineCodeColor;
+    QColor m_textColor;
+    QColor m_surfaceColor;
+    QColor m_editorBackground;
+    QColor m_windowBackground;
+    QColor m_codeBorderColor;
+    QString m_fontFamily;
     QColor m_searchHighlight{QStringLiteral("#66f6d32d")};
     QColor m_activeSearchHighlight{QStringLiteral("#ccf6a623")};
     int m_fontSize = 15;
@@ -192,6 +222,7 @@ private:
     int m_editorWidth = 720;
     QString m_documentDirectory;
     bool m_loadRemoteImages = false;
+    bool m_renderMermaid = false;
     bool m_rawMode = false;
     bool m_darkTheme = true;
     QVariantList m_headingColors;
@@ -200,6 +231,7 @@ private:
     int m_activeSearchIndex = -1;
     QList<MatchSpan> m_searchMatches;
     ImageHelper m_images;
+    MermaidHelper m_mermaid;
     QTextCharFormat m_hiddenFormat;
     QTextCharFormat m_codeFormat;
     mutable DecorationBuckets m_buckets;
