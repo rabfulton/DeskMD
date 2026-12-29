@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=DeskMD
+GenericName=Markdown Editor
+Comment=Lightweight live Markdown editor and notes app
+Exec=deskmd %F
+Icon=deskmd
+Terminal=false
+Categories=Office;TextEditor;Utility;Qt;
+MimeType=text/markdown;text/x-markdown;
+StartupWMClass=deskmd
+Keywords=markdown;notes;editor;md;writing;

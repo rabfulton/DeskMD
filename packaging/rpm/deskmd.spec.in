@@ -1,0 +1,44 @@
+Name:           deskmd
+Version:        @VERSION@
+Release:        1%{?dist}
+Summary:        Lightweight standalone Qt 6 live Markdown editor
+
+License:        MIT
+URL:            @URL@
+Source0:        deskmd-%{version}.tar.gz
+
+BuildRequires:  cmake
+BuildRequires:  gcc-c++
+BuildRequires:  qt6-qtbase-devel
+BuildRequires:  qt6-qtdeclarative-devel
+
+Requires:       qt6-qtbase
+Requires:       qt6-qtbase-gui
+Requires:       qt6-qtdeclarative
+Requires:       qt6-qtsvg
+
+%description
+DeskMD is a native Qt 6 desktop Markdown editor with a collapsible sidebar,
+live in-place formatting, inline image previews, in-document find and replace,
+and persistent open project files across restarts.
+
+%prep
+%autosetup -n deskmd-%{version}
+
+%build
+%cmake -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+%cmake_build
+
+%install
+%cmake_install
+
+%files
+%license LICENSE
+%doc README.md
+%{_bindir}/deskmd
+%{_datadir}/applications/deskmd.desktop
+%{_datadir}/icons/hicolor/scalable/apps/deskmd.svg
+
+%changelog
+* Tue Dec 29 2026 DeskMD Packager <noreply@example.com> - @VERSION@-1
+- Initial DeskMD release

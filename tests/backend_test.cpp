@@ -1,0 +1,816 @@
+#include "highlighter.h"
+#include "keybindings.h"
+#include "noteeditor.h"
+#include "notestore.h"
+#include "settings.h"
+
+#include <QAbstractTextDocumentLayout>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QFileInfo>
+#include <QImage>
+#include <QMetaProperty>
+#include <QQmlApplicationEngine>
+#include <QQmlContext>
+#include <QQuickItem>
+#include <QQuickTextDocument>
+#include <QQuickWindow>
+#include <QSaveFile>
+#include <QSettings>
+#include <QSignalSpy>
+#include <QTemporaryDir>
+#include <QTest>
+#include <QTextBlock>
+#include <QTextCursor>
+#include <QTextLayout>
+
+class BackendTest : public QObject {
+    Q_OBJECT
+    QTemporaryDir m_settingsDir;
+
+    static void write(const QString &path, const QByteArray &bytes) {
+        QVERIFY(QDir().mkpath(QFileInfo(path).absolutePath()));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(bytes), bytes.size());
+    }
+    static void writeTestPng(const QString &path, int w = 240, int h = 120) {
+        QVERIFY(QDir().mkpath(QFileInfo(path).absolutePath()));
+        QImage img(w, h, QImage::Format_ARGB32);
+        img.fill(Qt::blue);
+        QVERIFY(img.save(path, "PNG"));
+    }
+    static void replaceText(NoteStore &store, const QString &text) {
+        QVERIFY(store.document());
+        QTextCursor cursor(store.document());
+        cursor.select(QTextCursor::Document);
+        cursor.insertText(text);
+    }
+    static QByteArray read(const QString &path) {
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly)) return {};
+        return file.readAll();
+    }
+    static QTextCharFormat styleAt(const QTextDocument &document, int position) {
+        const auto block = document.findBlock(position);
+        for (const auto &range : block.layout()->formats())
+            if (position - block.position() >= range.start && position - block.position() < range.start + range.length)
+                return range.format;
+        return {};
+    }
+    static QString visibleText(const QTextDocument &document) {
+        const auto text = document.toPlainText();
+        QString visible;
+        for (int i = 0; i < text.size(); ++i) {
+            const auto style = styleAt(document, i);
+            if (!style.hasProperty(QTextFormat::ForegroundBrush) || style.foreground().color().alpha() != 0)
+                visible += text[i];
+        }
+        return visible;
+    }
+
+private slots:
+    void initTestCase() {
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_settingsDir.path());
+    }
+
+    void init() {
+        // Clear session/settings between tests so each test starts clean.
+        QDir dir(m_settingsDir.path() + "/deskmd");
+        if (dir.exists()) dir.removeRecursively();
+    }
+
+    void defaultNotesDirectoryUsesDocumentsDeskMD() {
+        AppSettings settings;
+        QVERIFY(settings.defaultNotesDirectory().endsWith("/DeskMD"));
+        QVERIFY(!settings.defaultNotesDirectory().contains("/.local/"));
+        QCOMPARE(settings.notesDirectory(), settings.defaultNotesDirectory());
+        QVERIFY(!settings.loadRemoteImages());
+        QVERIFY(settings.sidebarVisible());
+    }
+
+    void remembersOpenExternalFilesAcrossRestartsUntilClosed() {
+        QTemporaryDir dir;
+        const QString notesDir = dir.filePath("Notes");
+        const QString projA = dir.filePath("projectA/README.md");
+        const QString projB = dir.filePath("projectB/docs/guide.md");
+        write(projA, "# Project A\n\nDetails for A");
+        write(projB, "# Guide B\n\nDetails for B");
+
+        {
+            NoteStore store;
+            QVERIFY(store.initialize(notesDir));
+            QCOMPARE(store.notes().size(), 1);
+            QCOMPARE(store.openFiles().size(), 0);
+
+            QVERIFY(store.openFile(projA));
+            QVERIFY(store.currentIsExternal());
+            QCOMPARE(store.currentTitle(), "Project A");
+            QVERIFY(store.openFile(projB));
+            QCOMPARE(store.openFiles().size(), 2);
+            QCOMPARE(store.currentPath(), projB);
+            replaceText(store, "# Guide B\n\nEdited externally tracked");
+            QVERIFY(store.save());
+        }
+
+        // Reopen in fresh instance: both unclosed external files remain in sidebar and active file is restored.
+        {
+            NoteStore reopened;
+            QVERIFY(reopened.initialize(notesDir));
+            QCOMPARE(reopened.openFiles().size(), 2);
+            QCOMPARE(reopened.currentPath(), projB);
+            QCOMPARE(reopened.text(), "# Guide B\n\nEdited externally tracked");
+            // External files cannot be deleted via deleteNote.
+            QVERIFY(!reopened.deleteNote(projB));
+            QVERIFY(QFileInfo::exists(projB));
+            // Explicitly closing removes it from session without deleting disk file.
+            QVERIFY(reopened.closeOpenFile(projB));
+            QCOMPARE(reopened.openFiles().size(), 1);
+            QVERIFY(QFileInfo::exists(projB));
+        }
+
+        // Third launch confirms closed file stayed closed, while projA stayed open.
+        {
+            NoteStore third;
+            QVERIFY(third.initialize(notesDir));
+            QCOMPARE(third.openFiles().size(), 1);
+            QCOMPARE(third.openFiles().first().toMap()["path"].toString(), projA);
+        }
+    }
+
+    void switchingNotesDirectoryPreservesOpenExternalFiles() {
+        QTemporaryDir dir;
+        const QString dirA = dir.filePath("NotesA");
+        const QString dirB = dir.filePath("NotesB");
+        const QString ext = dir.filePath("repo/README.md");
+        write(dirA + "/first.md", "# Note A");
+        write(dirB + "/second.md", "# Note B");
+        write(ext, "# Repo Readme");
+
+        NoteStore store;
+        QVERIFY(store.initialize(dirA));
+        QVERIFY(store.openFile(ext));
+        QCOMPARE(store.openFiles().size(), 1);
+        QVERIFY(store.setNotesDirectory(dirB));
+        QCOMPARE(store.directory(), dirB);
+        QCOMPARE(store.openFiles().size(), 1);
+        QCOMPARE(store.notes().size(), 1);
+        QCOMPARE(store.notes().first().toMap()["title"].toString(), "Note B");
+    }
+
+    void renameDeleteAndFilterNotes() {
+        QTemporaryDir dir;
+        const QString notesDir = dir.filePath("DeskMD");
+        NoteStore store;
+        QVERIFY(store.initialize(notesDir));
+        const QString firstPath = store.currentPath();
+        replaceText(store, "# Architecture Ideas\n\nQt 6 desktop notes");
+        QVERIFY(store.save());
+
+        QVERIFY(store.renameNote(firstPath, "architecture"));
+        QCOMPARE(store.currentName(), "architecture.md");
+        QVERIFY(QFileInfo::exists(notesDir + "/architecture.md"));
+        QVERIFY(!QFileInfo::exists(firstPath));
+
+        QVERIFY(store.newNote("Shopping List"));
+        QCOMPARE(store.notes().size(), 2);
+        QCOMPARE(store.currentTitle(), "Shopping List");
+
+        store.setFilterText("Architecture");
+        QCOMPARE(store.notes().size(), 1);
+        QCOMPARE(store.notes().first().toMap()["name"].toString(), "architecture.md");
+        store.setFilterText("");
+        QCOMPARE(store.notes().size(), 2);
+
+        const QString toDelete = store.currentPath();
+        QVERIFY(store.deleteNote(toDelete));
+        QVERIFY(!QFileInfo::exists(toDelete));
+        QVERIFY(QFileInfo::exists(notesDir + "/.trash/" + QFileInfo(toDelete).fileName()));
+        QCOMPARE(store.notes().size(), 1);
+    }
+
+    void externalConflictCanReloadOrOverwrite() {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("note.md");
+        write(path, "original");
+        NoteStore store;
+        QVERIFY(store.initialize(dir.path()));
+        replaceText(store, "local edit");
+        write(path, "external edit");
+        QVERIFY(!store.save());
+        QVERIFY(store.hasConflict());
+        QCOMPARE(read(path), "external edit");
+
+        QVERIFY(store.overwriteConflict());
+        QVERIFY(!store.hasConflict());
+        QCOMPARE(read(path), "local edit");
+
+        replaceText(store, "another local edit");
+        write(path, "external wins");
+        QVERIFY(!store.save());
+        QVERIFY(store.hasConflict());
+        QVERIFY(store.reloadConflict());
+        QVERIFY(!store.hasConflict());
+        QCOMPARE(store.text(), "external wins");
+    }
+
+    void invalidUtf8IsNeverRewritten() {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("invalid.md");
+        const QByteArray invalid("\xff\xfe\x80", 3);
+        write(path, invalid);
+        NoteStore store;
+        QVERIFY(!store.initialize(dir.path()));
+        QVERIFY(!store.ready());
+        QCOMPARE(read(path), invalid);
+    }
+
+    void inlineImagesResolveReserveSpaceAndKeepUndoClean() {
+        QTemporaryDir dir;
+        writeTestPng(dir.filePath("assets/my pic.png"), 400, 200);
+
+        QTextDocument doc;
+        doc.setTextWidth(600);
+        const QString source = "# Title\n\n![Demo](assets/my%20pic.png)\n\nAfter image";
+        doc.setPlainText(source);
+
+        MarkdownHighlighter renderer;
+        renderer.setDocument(&doc);
+        renderer.setDocumentDirectory(dir.path());
+        renderer.setEditorWidth(600);
+        // Put cursor on line 0 so the image line is inactive (rendered as image).
+        renderer.setCursorPosition(0);
+        renderer.rehighlight();
+
+        QCOMPARE(doc.toPlainText(), source);
+        QVERIFY(!doc.isUndoAvailable());
+
+        const auto decos = renderer.decorations();
+        QCOMPARE(decos.size(), 1);
+        const auto img = decos.first().toMap();
+        QCOMPARE(img["kind"].toString(), "image");
+        QCOMPARE(img["alt"].toString(), "Demo");
+        QCOMPARE(img["displayWidth"].toInt(), 400);
+        QCOMPARE(img["displayHeight"].toInt(), 200);
+        QVERIFY(!img["missing"].toBool());
+        QVERIFY(!img["blocked"].toBool());
+        QVERIFY(img["url"].toString().startsWith("file://"));
+
+        // Moving cursor onto the image line reveals raw syntax for live editing.
+        renderer.setCursorPosition(source.indexOf("![Demo]"));
+        QCOMPARE(renderer.decorations().size(), 0);
+        QVERIFY(visibleText(doc).contains("![Demo](assets/my%20pic.png)"));
+
+        // Remote images are blocked by default until enabled.
+        doc.setPlainText("![Remote](https://example.com/pic.png)\n\nText");
+        renderer.setCursorPosition(doc.toPlainText().size());
+        renderer.rehighlight();
+        QCOMPARE(renderer.decorations().size(), 1);
+        QVERIFY(renderer.decorations().first().toMap()["blocked"].toBool());
+    }
+
+    void importImageCopiesExternalAndLinksRelativeInsideDocDir() {
+        QTemporaryDir dir;
+        const QString notesDir = dir.filePath("DeskMD");
+        const QString externalImg = dir.filePath("downloads/photo.png");
+        writeTestPng(externalImg, 100, 100);
+
+        NoteStore store;
+        QVERIFY(store.initialize(notesDir));
+
+        const QString md1 = store.importImage(externalImg);
+        QCOMPARE(md1, "![photo](assets/photo.png)");
+        QVERIFY(QFileInfo::exists(notesDir + "/assets/photo.png"));
+
+        // Importing an image already inside the doc folder links it directly without duplicating.
+        const QString md2 = store.importImage(notesDir + "/assets/photo.png");
+        QCOMPARE(md2, "![photo](assets/photo.png)");
+        QVERIFY(!QFileInfo::exists(notesDir + "/assets/photo_2.png"));
+    }
+
+    void formattingActionsAreUndoableInOneStep() {
+        QTextDocument doc;
+        doc.setPlainText("hello world");
+        MarkdownHighlighter renderer;
+        renderer.setDocument(&doc);
+
+        const auto bold = renderer.toggleWrap(0, 5, "**");
+        QCOMPARE(doc.toPlainText(), "**hello** world");
+        QCOMPARE(bold["start"].toInt(), 2);
+        QCOMPARE(bold["end"].toInt(), 7);
+        // Toggling again unwraps cleanly.
+        renderer.toggleWrap(bold["start"].toInt(), bold["end"].toInt(), "**");
+        QCOMPARE(doc.toPlainText(), "hello world");
+        doc.undo();
+        QCOMPARE(doc.toPlainText(), "**hello** world");
+        doc.undo();
+        QCOMPARE(doc.toPlainText(), "hello world");
+
+        const int pos = renderer.cycleHeading(0);
+        QCOMPARE(doc.toPlainText(), "# hello world");
+        QCOMPARE(pos, 2);
+        renderer.cycleHeading(pos);
+        QCOMPARE(doc.toPlainText(), "## hello world");
+        renderer.setHeadingLevel(pos, 0);
+        QCOMPARE(doc.toPlainText(), "hello world");
+
+        renderer.toggleLinePrefix(0, 5, "- [ ] ");
+        QCOMPARE(doc.toPlainText(), "- [ ] hello world");
+        renderer.toggleLinePrefix(0, 5, "- [ ] ");
+        QCOMPARE(doc.toPlainText(), "hello world");
+
+        const auto link = renderer.insertLink(0, 5);
+        QCOMPARE(doc.toPlainText(), "[hello](https://) world");
+        QCOMPARE(link["start"].toInt(), 8);
+        QCOMPARE(link["end"].toInt(), 16);
+    }
+
+    void findAndReplaceWorksCleanly() {
+        QTextDocument doc;
+        doc.setPlainText("Alpha beta alpha ALPHA");
+        MarkdownHighlighter renderer;
+        renderer.setDocument(&doc);
+        renderer.setSearchQuery("alpha");
+        QCOMPARE(renderer.searchMatchCount(), 3);
+
+        const auto first = renderer.findNext(0);
+        QVERIFY(first["found"].toBool());
+        QCOMPARE(first["start"].toInt(), 0);
+        const auto second = renderer.findNext(-1);
+        QCOMPARE(second["start"].toInt(), 11);
+
+        renderer.replaceCurrent("gamma");
+        QCOMPARE(doc.toPlainText(), "Alpha beta gamma ALPHA");
+
+        renderer.setSearchCaseSensitive(true);
+        renderer.setSearchQuery("Alpha");
+        QCOMPARE(renderer.searchMatchCount(), 1);
+        QCOMPARE(renderer.replaceAll("Delta"), 1);
+        QCOMPARE(doc.toPlainText(), "Delta beta gamma ALPHA");
+        doc.undo();
+        QCOMPARE(doc.toPlainText(), "Alpha beta gamma ALPHA");
+    }
+
+    void codeScannerWorksWithoutGLibAndHandlesUnicode() {
+        QTextDocument doc;
+        const QString source = "```c\n/*\nint ignored;\n*/\nint value; // return\n\"📝\"; int unicode;\n```\n";
+        doc.setPlainText(source);
+        MarkdownHighlighter renderer;
+        renderer.setDocument(&doc);
+        renderer.rehighlight();
+        QCOMPARE(styleAt(doc, source.indexOf("int ignored")).fontWeight(), int(QFont::Normal));
+        QCOMPARE(styleAt(doc, source.indexOf("int value")).fontWeight(), int(QFont::Bold));
+        QCOMPARE(styleAt(doc, source.indexOf("return")).fontWeight(), int(QFont::Normal));
+        QCOMPARE(styleAt(doc, source.indexOf("int unicode")).fontWeight(), int(QFont::Bold));
+    }
+
+    void tasksAndListsContinueAndToggle() {
+        QTextDocument doc;
+        const QString source = "- [ ] Buy milk\n- [x] Done task";
+        doc.setPlainText(source);
+        MarkdownHighlighter renderer;
+        renderer.setDocument(&doc);
+        renderer.rehighlight();
+        QCOMPARE(renderer.decorations().size(), 2);
+        QVERIFY(renderer.toggleTask(0));
+        QVERIFY(doc.toPlainText().startsWith("- [x] Buy milk"));
+        doc.undo();
+        QCOMPARE(doc.toPlainText(), source);
+    }
+
+    void keybindingsCreateDefaultsAndValidate() {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("shortcuts.ini");
+        Keybindings keys(path);
+        QVERIFY(QFile::exists(path));
+        QVERIFY(keys.error().isEmpty());
+        QVERIFY(keys.matches("bold", Qt::Key_B, Qt::ControlModifier));
+        QVERIFY(keys.matches("find", Qt::Key_F, Qt::ControlModifier));
+        QVERIFY(keys.matches("toggle_sidebar", Qt::Key_Backslash, Qt::ControlModifier));
+    }
+
+    void liveQmlTypingPreservesOrderAndStylesMarkdown() {
+        QTemporaryDir dir;
+        AppSettings settings;
+        settings.setNotesDirectory(dir.filePath("DeskMD"));
+        NoteStore notes;
+        QVERIFY(notes.initialize(settings.notesDirectory()));
+        Keybindings keybindings(dir.filePath("shortcuts.ini"));
+
+        qmlRegisterType<MarkdownHighlighter>("DeskMD", 1, 0, "MarkdownHighlighter");
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("Settings", &settings);
+        engine.rootContext()->setContextProperty("Notes", &notes);
+        engine.rootContext()->setContextProperty("Keybindings", &keybindings);
+        engine.rootContext()->setContextProperty("AppVersion", "test");
+        engine.load(QUrl("qrc:/qml/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window != nullptr);
+        window->requestActivate();
+        QCoreApplication::processEvents();
+
+        auto *editor = window->findChild<QQuickItem *>("noteEditor");
+        QVERIFY(editor != nullptr);
+        editor->forceActiveFocus();
+        QCoreApplication::processEvents();
+
+        auto sendText = [window](const QString &str) {
+            for (const QChar ch : str) {
+                const int key = ch == QLatin1Char('\n') ? int(Qt::Key_Return) : int(ch.toUpper().unicode());
+                const QString text = ch == QLatin1Char('\n') ? QStringLiteral("\r") : QString(ch);
+                QKeyEvent press(QEvent::KeyPress, key, Qt::NoModifier, text);
+                QKeyEvent release(QEvent::KeyRelease, key, Qt::NoModifier, text);
+                QCoreApplication::sendEvent(window, &press);
+                QCoreApplication::sendEvent(window, &release);
+                QCoreApplication::processEvents();
+            }
+        };
+
+        sendText("# test");
+
+        QCOMPARE(editor->property("text").toString(), QString("# test"));
+        QCOMPARE(editor->property("cursorPosition").toInt(), 6);
+        QCOMPARE(notes.text(), QString("# test"));
+
+        auto *quickDoc = editor->property("textDocument").value<QQuickTextDocument *>();
+        QVERIFY(quickDoc != nullptr);
+        QTextDocument *doc = quickDoc->textDocument();
+        QVERIFY(doc != nullptr);
+
+        // Verify "# " is hidden and "test" is bold + enlarged heading style with zero phantom indent!
+        QCOMPARE(visibleText(*doc), QString("test"));
+        const auto headingStyle = styleAt(*doc, 2);
+        QCOMPARE(headingStyle.fontWeight(), int(QFont::Bold));
+        QVERIFY(headingStyle.property(QTextFormat::FontPixelSize).toDouble() > settings.fontSize());
+        doc->documentLayout()->documentSize();
+        const auto line0 = doc->firstBlock().layout()->lineAt(0);
+        QVERIFY(line0.isValid());
+        QVERIFY2(qAbs(line0.cursorToX(2) - line0.cursorToX(0)) < 0.5,
+            qPrintable(QStringLiteral("Heading still indented by %1px").arg(line0.cursorToX(2) - line0.cursorToX(0))));
+
+        sendText("\n**bold**");
+
+        QCOMPARE(editor->property("text").toString(), QString("# test\n**bold**"));
+        QCOMPARE(notes.text(), QString("# test\n**bold**"));
+        QCOMPARE(styleAt(*doc, 9).fontWeight(), int(QFont::Bold));
+        QCOMPARE(visibleText(*doc), QString("test\nbold"));
+    }
+
+    void markdownTablesRenderImagesAndCoalesceDecorations() {
+        QTemporaryDir dir;
+        writeTestPng(dir.filePath("video/showcase.jpg"), 1280, 720);
+        writeTestPng(dir.filePath("video/showcase2.png"), 1152, 720);
+        writeTestPng(dir.filePath("screenshots/a.png"), 1440, 900);
+        writeTestPng(dir.filePath("screenshots/b.png"), 1440, 900);
+
+        const QString source =
+            "# Gallery\n\n"
+            "| [![Video 1](video/showcase.jpg)](https://youtu.be/1) | [![Video 2](video/showcase2.png)](https://youtu.be/2) |\n"
+            "| :---: | :---: |\n\n"
+            "| One | Two |\n"
+            "| :---: | :---: |\n"
+            "| ![A](screenshots/a.png) | ![B](screenshots/b.png) |\n";
+
+        QTextDocument doc;
+        MarkdownHighlighter renderer;
+        QSignalSpy spy(&renderer, &MarkdownHighlighter::decorationsChanged);
+        renderer.setDocument(&doc);
+        renderer.setDocumentDirectory(dir.path());
+        renderer.setEditorWidth(800);
+        renderer.setCursorPosition(0);
+
+        QElapsedTimer timer;
+        timer.start();
+        doc.setPlainText(source);
+        renderer.rehighlight();
+        QCoreApplication::processEvents();
+        QVERIFY2(timer.elapsed() < 200, qPrintable(QStringLiteral("Highlighting took %1ms").arg(timer.elapsed())));
+        // Coalesced: should emit decorationsChanged at most once for the whole document, not once per line!
+        QVERIFY2(spy.count() == 1, qPrintable(QStringLiteral("decorationsChanged fired %1 times").arg(spy.count())));
+
+        const auto decos = renderer.decorations();
+        // Table 1 has 1 visible row (2 linked images), Table 2 has 2 visible rows (header + 2 images).
+        QCOMPARE(decos.size(), 3);
+        const auto row0 = decos[0].toMap();
+        QCOMPARE(row0["kind"].toString(), QString("tableRow"));
+        const auto row0Cells = row0["cells"].toList();
+        QCOMPARE(row0Cells.size(), 2);
+        QCOMPARE(row0Cells[0].toMap()["kind"].toString(), QString("image"));
+        QCOMPARE(row0Cells[0].toMap()["href"].toString(), QString("https://youtu.be/1"));
+        QVERIFY(!row0Cells[0].toMap()["missing"].toBool());
+        QVERIFY(row0Cells[0].toMap()["displayWidth"].toInt() > 100);
+        QCOMPARE(row0Cells[1].toMap()["href"].toString(), QString("https://youtu.be/2"));
+        QVERIFY(!row0Cells[1].toMap()["missing"].toBool());
+
+        const auto galleryImgRow = decos[2].toMap();
+        const auto galleryCells = galleryImgRow["cells"].toList();
+        QCOMPARE(galleryCells.size(), 2);
+        QCOMPARE(galleryCells[0].toMap()["kind"].toString(), QString("image"));
+        QCOMPARE(galleryCells[1].toMap()["kind"].toString(), QString("image"));
+        QVERIFY(!galleryCells[0].toMap()["missing"].toBool());
+        QVERIFY(!galleryCells[1].toMap()["missing"].toBool());
+
+        // Moving cursor onto a table row switches that table into editable raw Markdown.
+        renderer.setCursorPosition(source.indexOf("| [![Video 1]"));
+        QCoreApplication::processEvents();
+        QCOMPARE(renderer.decorations().size(), 2); // Only Table 2 remains rendered; Table 1 is raw editable.
+    }
+
+    void largeReadmeHighlightsFastWithSingleDecorationFlush() {
+        QTemporaryDir dir;
+        writeTestPng(dir.filePath("screenshots/shot.png"), 1412, 802);
+        QString source = "# Big README\n\n![Shot](screenshots/shot.png)\n\n";
+        for (int i = 0; i < 180; ++i) {
+            source += QStringLiteral("- Bullet item %1 with **bold** and `code` and [link](https://example.com)\n").arg(i);
+        }
+
+        QTextDocument doc;
+        MarkdownHighlighter renderer;
+        QSignalSpy spy(&renderer, &MarkdownHighlighter::decorationsChanged);
+        renderer.setDocument(&doc);
+        renderer.setDocumentDirectory(dir.path());
+        renderer.setEditorWidth(800);
+        renderer.setCursorPosition(0);
+
+        QElapsedTimer timer;
+        timer.start();
+        doc.setPlainText(source);
+        renderer.rehighlight();
+        QCoreApplication::processEvents();
+        const qint64 elapsed = timer.elapsed();
+        QVERIFY2(elapsed < 150, qPrintable(QStringLiteral("200-line README took %1ms").arg(elapsed)));
+        QVERIFY2(spy.count() == 1, qPrintable(QStringLiteral("Expected 1 decorationsChanged, got %1").arg(spy.count())));
+        // Moving cursor between plain lines must not trigger decorationsChanged at all!
+        spy.clear();
+        renderer.setCursorPosition(source.indexOf("Bullet item 10"));
+        QCoreApplication::processEvents();
+        renderer.setCursorPosition(source.indexOf("Bullet item 20"));
+        QCoreApplication::processEvents();
+        QCOMPARE(spy.count(), 0);
+    }
+
+    void softWrappedParagraphsReflowWithoutMutatingUntouchedSource() {
+        const QString raw =
+            "# Title\n\n"
+            "First line of a\n"
+            "hard-wrapped paragraph\n"
+            "that should reflow.\n\n"
+            "Line with hard break  \n"
+            "stays on next line.\n\n"
+            "- Bullet one\n"
+            "- Bullet two\n\n"
+            "```c\n"
+            "int a = 1;\n"
+            "int b = 2;\n"
+            "```\n";
+
+        const QString folded = NoteEditor::foldSoftBreaks(raw);
+        QCOMPARE(folded.size(), raw.size());
+        QVERIFY(folded.contains("First line of a hard-wrapped paragraph that should reflow.\n\n"));
+        QVERIFY(folded.contains("Line with hard break  \nstays on next line."));
+        QVERIFY(folded.contains("- Bullet one\n- Bullet two"));
+        QVERIFY(folded.contains("int a = 1;\nint b = 2;"));
+
+        // Verify live QML editor shows reflowed paragraph while preserving disk newlines on untouched lines.
+        QTemporaryDir dir;
+        const QString filePath = dir.filePath("wrapped.md");
+        write(filePath, raw.toUtf8());
+
+        AppSettings settings;
+        settings.setNotesDirectory(dir.filePath("Notes"));
+        NoteStore notes;
+        QVERIFY(notes.initialize(settings.notesDirectory()));
+        QVERIFY(notes.openFile(filePath));
+        Keybindings keybindings(dir.filePath("shortcuts.ini"));
+
+        qmlRegisterType<MarkdownHighlighter>("DeskMD", 1, 0, "MarkdownHighlighter");
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("Settings", &settings);
+        engine.rootContext()->setContextProperty("Notes", &notes);
+        engine.rootContext()->setContextProperty("Keybindings", &keybindings);
+        engine.rootContext()->setContextProperty("AppVersion", "test");
+        engine.load(QUrl("qrc:/qml/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        auto *editor = window->findChild<QQuickItem *>("noteEditor");
+        QVERIFY(editor != nullptr);
+        QCoreApplication::processEvents();
+
+        // View shows reflowed paragraph, document is still clean (not dirty).
+        QVERIFY(editor->property("text").toString().contains("First line of a hard-wrapped paragraph that should reflow."));
+        QVERIFY(!notes.dirty());
+
+        // Edit the title in the view: untouched soft-wrap newlines remain preserved on disk!
+        editor->forceActiveFocus();
+        editor->setProperty("cursorPosition", 7); // after "# Title"
+        QKeyEvent press(QEvent::KeyPress, Qt::Key_Exclam, Qt::NoModifier, "!");
+        QKeyEvent release(QEvent::KeyRelease, Qt::Key_Exclam, Qt::NoModifier, "!");
+        QCoreApplication::sendEvent(window, &press);
+        QCoreApplication::sendEvent(window, &release);
+        QCoreApplication::processEvents();
+
+        QVERIFY(notes.save());
+        const QString saved = QString::fromUtf8(read(filePath));
+        QVERIFY(saved.startsWith("# Title!\n\n"));
+        QVERIFY(saved.contains("First line of a\nhard-wrapped paragraph\nthat should reflow."));
+    }
+
+    void listItemsRetainHangingIndentAcrossWrappedLines() {
+        QTextDocument doc;
+        QFont f = doc.defaultFont();
+        f.setPixelSize(15);
+        doc.setDefaultFont(f);
+        doc.setTextWidth(240);
+        doc.setPlainText(
+            "- A bullet list item that is long enough to wrap onto a second line cleanly\n"
+            "  - A nested bullet item that is indented further and wraps cleanly too\n"
+            "- [ ] A task list item that is also long enough to wrap onto a second line\n"
+            "1. A numbered list item that is long enough to wrap onto a second line cleanly"
+        );
+
+        MarkdownHighlighter renderer;
+        renderer.setDocument(&doc);
+        renderer.setFontSize(15);
+        renderer.rehighlight();
+        QCoreApplication::processEvents();
+
+        QVERIFY(!doc.isUndoAvailable());
+        doc.documentLayout()->documentSize();
+
+        // Block 0: top-level bullet
+        const auto b0 = doc.findBlockByNumber(0);
+        QVERIFY(b0.blockFormat().leftMargin() >= 18.0);
+        QVERIFY(b0.layout()->lineCount() >= 2);
+        QVERIFY(qAbs(b0.layout()->lineAt(1).x() - b0.layout()->lineAt(0).x()) < 0.5);
+
+        // Block 1: nested bullet has larger indent than top-level bullet
+        const auto b1 = doc.findBlockByNumber(1);
+        QVERIFY(b1.blockFormat().leftMargin() > b0.blockFormat().leftMargin());
+        QVERIFY(b1.layout()->lineCount() >= 2);
+        QVERIFY(qAbs(b1.layout()->lineAt(1).x() - b1.layout()->lineAt(0).x()) < 0.5);
+
+        // Block 2: task item has room for checkbox and aligns wrapped lines
+        const auto b2 = doc.findBlockByNumber(2);
+        QVERIFY(b2.blockFormat().leftMargin() >= 22.0);
+        QVERIFY(b2.layout()->lineCount() >= 2);
+        QVERIFY(qAbs(b2.layout()->lineAt(1).x() - b2.layout()->lineAt(0).x()) < 0.5);
+
+        // Block 3: numbered list aligns wrapped line 1 under text after "1. "
+        const auto b3 = doc.findBlockByNumber(3);
+        QVERIFY(b3.blockFormat().leftMargin() > 10.0);
+        QVERIFY(qAbs(b3.blockFormat().textIndent() + b3.blockFormat().leftMargin()) < 0.5);
+        QVERIFY(b3.layout()->lineCount() >= 2);
+        const qreal numTextX = b3.layout()->lineAt(0).x() + b3.layout()->lineAt(0).cursorToX(3);
+        QVERIFY(qAbs(b3.layout()->lineAt(1).x() - numTextX) < 1.0);
+    }
+
+    void nestedListsIndentOutdentAndRenderLevels() {
+        QTextDocument doc;
+        QFont f = doc.defaultFont();
+        f.setPixelSize(15);
+        doc.setDefaultFont(f);
+        doc.setTextWidth(320);
+        doc.setPlainText(
+            "- Level 0\n"
+            "  * Level 1\n"
+            "    + Level 2\n"
+            "  - [ ] Nested task\n"
+            "  1. Nested numbered item"
+        );
+
+        MarkdownHighlighter renderer;
+        renderer.setDocument(&doc);
+        renderer.setFontSize(15);
+        renderer.rehighlight();
+        QCoreApplication::processEvents();
+
+        const auto bullets = renderer.bullets();
+        QCOMPARE(bullets.size(), 3);
+        QCOMPARE(bullets[0].toMap()["level"].toInt(), 0);
+        QCOMPARE(bullets[1].toMap()["level"].toInt(), 1);
+        QCOMPARE(bullets[2].toMap()["level"].toInt(), 2);
+        QVERIFY(bullets[1].toMap()["indent"].toDouble() >= 18.0);
+        QVERIFY(bullets[2].toMap()["indent"].toDouble() > bullets[1].toMap()["indent"].toDouble());
+
+        const auto b0 = doc.findBlockByNumber(0);
+        const auto b1 = doc.findBlockByNumber(1);
+        const auto b2 = doc.findBlockByNumber(2);
+        const auto b3 = doc.findBlockByNumber(3);
+        const auto b4 = doc.findBlockByNumber(4);
+        QVERIFY(b1.blockFormat().leftMargin() >= b0.blockFormat().leftMargin() + 18.0);
+        QVERIFY(b2.blockFormat().leftMargin() >= b1.blockFormat().leftMargin() + 18.0);
+        QVERIFY(b3.blockFormat().leftMargin() >= 40.0);
+        QVERIFY(b4.blockFormat().leftMargin() >= 30.0);
+
+        // Tab indents a list item by 2 spaces; Shift+Tab outdents it back.
+        const int line0Pos = b0.position() + 4;
+        const int afterTab = renderer.editKey(line0Pos, line0Pos, line0Pos, Qt::Key_Tab, Qt::NoModifier);
+        QCOMPARE(afterTab, line0Pos + 2);
+        QVERIFY(doc.findBlockByNumber(0).text().startsWith("  - Level 0"));
+
+        const int afterBacktab = renderer.editKey(afterTab, afterTab, afterTab, Qt::Key_Backtab, Qt::ShiftModifier);
+        QCOMPARE(afterBacktab, line0Pos);
+        QVERIFY(doc.findBlockByNumber(0).text().startsWith("- Level 0"));
+
+        // Enter on an empty nested bullet outdents by one level instead of deleting everything.
+        QTextDocument listDoc;
+        listDoc.setPlainText("  - ");
+        MarkdownHighlighter listHl;
+        listHl.setDocument(&listDoc);
+        listHl.rehighlight();
+        const int p = listHl.editKey(4, 4, 4, Qt::Key_Return, Qt::NoModifier);
+        QCOMPARE(listDoc.toPlainText(), QString("- "));
+        QCOMPARE(p, 2);
+        // Second Enter at level 0 clears the list marker.
+        listHl.rehighlight();
+        listHl.editKey(2, 2, 2, Qt::Key_Return, Qt::NoModifier);
+        QCOMPARE(listDoc.toPlainText(), QString(""));
+    }
+
+    void internalAnchorsAndRelativeMarkdownLinksResolve() {
+        QTemporaryDir dir;
+        const QString readme = dir.filePath("README.md");
+        const QString docFile = dir.filePath("docs/My Guide.md");
+        const QString imgFile = dir.filePath("assets/pic.png");
+        write(readme, "# Project\n\nSee [Guide](docs/My%20Guide.md#deep-dive)\n");
+        write(docFile, "# Guide\n\n## Deep Dive\n\nDetails\n");
+        writeTestPng(imgFile, 100, 100);
+
+        NoteStore store;
+        QVERIFY(store.initialize(dir.filePath("Notes")));
+        QVERIFY(store.openFile(readme));
+
+        // Same-document anchor
+        const auto anchor = store.resolveLink("#build-on-linux");
+        QCOMPARE(anchor["kind"].toString(), QString("anchor"));
+        QCOMPARE(anchor["fragment"].toString(), QString("build-on-linux"));
+
+        // Relative Markdown link with %20 and #fragment
+        const auto relMd = store.resolveLink("docs/My%20Guide.md#deep-dive");
+        QCOMPARE(relMd["kind"].toString(), QString("markdown"));
+        QCOMPARE(relMd["path"].toString(), docFile);
+        QCOMPARE(relMd["fragment"].toString(), QString("deep-dive"));
+
+        // Relative non-Markdown file opens via file:// externally
+        const auto relImg = store.resolveLink("assets/pic.png");
+        QCOMPARE(relImg["kind"].toString(), QString("external"));
+        QVERIFY(relImg["url"].toString().startsWith("file://"));
+
+        // External web links
+        const auto web = store.resolveLink("https://example.com/docs");
+        QCOMPARE(web["kind"].toString(), QString("external"));
+        QCOMPARE(web["url"].toString(), QString("https://example.com/docs"));
+
+        // Heading slug matching (including duplicates, punctuation, and ignoring fenced code blocks)
+        QTextDocument doc;
+        doc.setPlainText(
+            "# Build on Linux\n\n"
+            "```md\n# Fake Heading\n```\n\n"
+            "## **Setup** & Usage\n\n"
+            "## Notes\n\n"
+            "## Notes\n"
+        );
+        MarkdownHighlighter hl;
+        hl.setDocument(&doc);
+        hl.rehighlight();
+        QCOMPARE(hl.anchorPosition("#build-on-linux"), 0);
+        QCOMPARE(hl.anchorPosition("fake-heading"), -1);
+        QCOMPARE(hl.anchorPosition("setup--usage"), doc.toPlainText().indexOf("## **Setup**"));
+        const int firstNotes = doc.toPlainText().indexOf("## Notes");
+        const int secondNotes = doc.toPlainText().lastIndexOf("## Notes");
+        QCOMPARE(hl.anchorPosition("notes"), firstNotes);
+        QCOMPARE(hl.anchorPosition("notes-1"), secondNotes);
+        QCOMPARE(hl.anchorPosition("#"), 0);
+    }
+
+    void multipleInlineLinksAndMidLineUrlsRenderCleanly() {
+        QTextDocument doc;
+        const QString line1 = "[Soundscapes](docs/SOUNDSCAPES.md) · [CLI, Remote Control API & Screensavers](docs/CLI_AND_API.md)";
+        const QString line2 = "See [packaging](packaging/README.md) and https://example.com and digital_fish_tank with _italic_";
+        doc.setPlainText(line1 + "\n" + line2);
+
+        MarkdownHighlighter hl;
+        hl.setDocument(&doc);
+        hl.rehighlight();
+
+        QCOMPARE(visibleText(doc),
+            QString("Soundscapes · CLI, Remote Control API & Screensavers\n"
+                    "See packaging and https://example.com and digital_fish_tank with italic"));
+        QCOMPARE(hl.linkAt(line1.indexOf("Soundscapes")), QString("docs/SOUNDSCAPES.md"));
+        QCOMPARE(hl.linkAt(line1.indexOf("CLI, Remote")), QString("docs/CLI_AND_API.md"));
+        const int line2Start = line1.size() + 1;
+        QCOMPARE(hl.linkAt(line2Start + line2.indexOf("packaging")), QString("packaging/README.md"));
+        QCOMPARE(hl.linkAt(line2Start + line2.indexOf("https://example.com")), QString("https://example.com"));
+        // Intraword underscores must not italicize "fish"
+        QVERIFY(!styleAt(doc, line2Start + line2.indexOf("fish")).fontItalic());
+        QVERIFY(styleAt(doc, line2Start + line2.indexOf("italic")).fontItalic());
+    }
+};
+
+QTEST_MAIN(BackendTest)
+#include "backend_test.moc"

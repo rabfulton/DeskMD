@@ -1,0 +1,833 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import DeskMD 1.0
+
+Rectangle {
+    id: root
+    required property var theme
+    signal openSettingsRequested()
+    signal insertImageRequested()
+    signal externalFilesDropped(var urls)
+
+    readonly property alias textArea: editor
+    readonly property alias markdown: renderer
+    readonly property alias findBar: searchBar
+
+    color: theme.editorBg
+
+    function focusEditor() {
+        editor.forceActiveFocus()
+    }
+
+    function applySelectionResult(result) {
+        if (!result) return
+        if (result.start !== undefined && result.end !== undefined) {
+            editor.select(result.start, result.end)
+        }
+        editor.forceActiveFocus()
+    }
+
+    function formatBold() { applySelectionResult(renderer.toggleWrap(editor.selectionStart, editor.selectionEnd, "**")) }
+    function formatItalic() { applySelectionResult(renderer.toggleWrap(editor.selectionStart, editor.selectionEnd, "*")) }
+    function formatStrike() { applySelectionResult(renderer.toggleWrap(editor.selectionStart, editor.selectionEnd, "~~")) }
+    function formatInlineCode() { applySelectionResult(renderer.toggleWrap(editor.selectionStart, editor.selectionEnd, "`")) }
+    function formatHeading() {
+        editor.cursorPosition = renderer.cycleHeading(editor.cursorPosition)
+        editor.forceActiveFocus()
+    }
+    function formatQuote() { applySelectionResult(renderer.toggleLinePrefix(editor.selectionStart, editor.selectionEnd, "> ")) }
+    function formatBullet() { applySelectionResult(renderer.toggleLinePrefix(editor.selectionStart, editor.selectionEnd, "- ")) }
+    function formatTask() { applySelectionResult(renderer.toggleLinePrefix(editor.selectionStart, editor.selectionEnd, "- [ ] ")) }
+    function formatLink() { applySelectionResult(renderer.insertLink(editor.selectionStart, editor.selectionEnd)) }
+    function formatCodeBlock() { applySelectionResult(renderer.insertCodeBlock(editor.selectionStart, editor.selectionEnd)) }
+
+    function insertImageFromPath(pathOrUrl) {
+        const md = Notes.importImage(pathOrUrl)
+        if (md !== "") {
+            editor.cursorPosition = renderer.insertBlockText(editor.cursorPosition, md)
+            editor.forceActiveFocus()
+        }
+    }
+
+    function smartPaste() {
+        if (Notes.hasClipboardImage()) {
+            const md = Notes.pasteClipboardImage()
+            if (md !== "") {
+                editor.cursorPosition = renderer.insertBlockText(editor.cursorPosition, md)
+                editor.forceActiveFocus()
+                return true
+            }
+        }
+        editor.paste()
+        return true
+    }
+
+    function openFind(showReplace) {
+        searchBar.openFind(showReplace, editor.selectedText)
+        renderer.searchQuery = searchBar.query
+        if (searchBar.query !== "") jumpToMatch(renderer.findNext(editor.cursorPosition))
+    }
+
+    property string pendingAnchor: ""
+
+    function jumpToAnchor(fragment) {
+        const pos = renderer.anchorPosition(fragment)
+        if (pos < 0) return false
+        editor.cursorPosition = pos
+        const rect = editor.positionToRectangle(pos)
+        editorFlick.scrollToY(Math.max(0, editor.y + rect.y - 24))
+        editor.forceActiveFocus()
+        return true
+    }
+
+    function openLink(href) {
+        const info = Notes.resolveLink(href)
+        if (!info || info.kind === "none") return
+        if (info.kind === "anchor") {
+            jumpToAnchor(info.fragment || "")
+            return
+        }
+        if (info.kind === "markdown") {
+            pendingAnchor = info.fragment || ""
+            if (Notes.currentPath === info.path) {
+                const frag = pendingAnchor
+                pendingAnchor = ""
+                if (frag !== "") jumpToAnchor(frag)
+                return
+            }
+            if (Notes.openFile(info.path)) {
+                editor.forceActiveFocus()
+            } else {
+                pendingAnchor = ""
+            }
+            return
+        }
+        if (info.url && info.url !== "") {
+            Qt.openUrlExternally(info.url)
+        }
+    }
+
+    function jumpToMatch(result) {
+        if (!result || !result.found) return
+        editor.select(result.start, result.end)
+        const rect = editor.positionToRectangle(result.start)
+        editorFlick.scrollToY(rect.y - editorFlick.height * 0.35)
+    }
+
+    readonly property int cursorLine: renderer.cursorLine
+    readonly property int cursorCol: renderer.cursorColumn
+
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: 0
+
+        // Error / external-conflict banner
+        Rectangle {
+            Layout.fillWidth: true
+            visible: Notes.error !== "" || Keybindings.error !== ""
+            color: root.theme.urgentBg
+            implicitHeight: visible ? errorRow.implicitHeight + 16 : 0
+
+            RowLayout {
+                id: errorRow
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.leftMargin: 14
+                anchors.rightMargin: 14
+                spacing: 10
+
+                Text {
+                    Layout.fillWidth: true
+                    text: [Notes.error, Keybindings.error].filter(function(m) { return m !== "" }).join("\n")
+                    color: root.theme.urgent
+                    font.pixelSize: 12
+                    wrapMode: Text.Wrap
+                }
+
+                Button {
+                    visible: Notes.hasConflict
+                    text: "Reload from Disk"
+                    font.pixelSize: 12
+                    onClicked: Notes.reloadConflict()
+                }
+
+                Button {
+                    visible: Notes.hasConflict
+                    text: "Overwrite Disk Copy"
+                    font.pixelSize: 12
+                    onClicked: Notes.overwriteConflict()
+                }
+            }
+
+            Rectangle {
+                anchors.bottom: parent.bottom
+                width: parent.width
+                height: 1
+                color: Qt.rgba(root.theme.urgent.r, root.theme.urgent.g, root.theme.urgent.b, 0.3)
+            }
+        }
+
+        // Inline Find / Replace Bar
+        FindBar {
+            id: searchBar
+            Layout.fillWidth: true
+            theme: root.theme
+            matchIndex: renderer.activeSearchIndex
+            matchCount: renderer.searchMatchCount
+            onQueryChanged: {
+                renderer.searchQuery = query
+                if (query !== "") root.jumpToMatch(renderer.findNext(editor.cursorPosition))
+            }
+            onCaseSensitiveChanged: {
+                renderer.searchCaseSensitive = caseSensitive
+                if (query !== "") root.jumpToMatch(renderer.findNext(editor.cursorPosition))
+            }
+            onFindNextRequested: root.jumpToMatch(renderer.findNext(-1))
+            onFindPreviousRequested: root.jumpToMatch(renderer.findPrevious(-1))
+            onReplaceOneRequested: root.jumpToMatch(renderer.replaceCurrent(replacement))
+            onReplaceAllRequested: renderer.replaceAll(replacement)
+            onClosed: {
+                renderer.searchQuery = ""
+                root.focusEditor()
+            }
+        }
+
+        // Main editor surface + DropArea
+        Item {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+
+            DesktopFlickable {
+                id: editorFlick
+                anchors.fill: parent
+                contentWidth: width
+                contentHeight: Math.max(height, editor.implicitHeight + 64)
+                wheelStep: 120
+                enableCtrlZoom: true
+                onZoomInRequested: Settings.zoomIn()
+                onZoomOutRequested: Settings.zoomOut()
+
+                readonly property real columnWidth: Settings.readableWidth
+                    ? Math.min(820, Math.max(300, width - 56))
+                    : Math.max(300, width - 36)
+
+                Item {
+                    id: pageContainer
+                    width: editorFlick.width
+                    height: editorFlick.contentHeight
+
+                    TextArea {
+                        id: editor
+                        objectName: "noteEditor"
+                        width: editorFlick.columnWidth
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        anchors.top: parent.top
+                        anchors.topMargin: 20
+                        height: Math.max(editorFlick.height - 40, implicitHeight)
+                        enabled: Notes.ready
+                        textFormat: TextEdit.PlainText
+                        wrapMode: TextEdit.Wrap
+                        selectByMouse: true
+                        persistentSelection: true
+                        color: root.theme.text
+                        selectionColor: root.theme.selectionBg
+                        selectedTextColor: root.theme.text
+                        placeholderText: "Start writing Markdown…"
+                        placeholderTextColor: root.theme.subtle
+                        font.family: root.theme.fontFamily
+                        font.pixelSize: Settings.fontSize
+                        leftPadding: 4
+                        rightPadding: 8
+                        topPadding: 4
+                        bottomPadding: 40
+                        background: null
+
+                        TapHandler {
+                            acceptedButtons: Qt.RightButton
+                            onTapped: editorMenu.popup()
+                        }
+
+                        EditorMenu {
+                            id: editorMenu
+                            editor: editor
+                            theme: root.theme
+                            onPasteRequested: root.smartPaste()
+                            onInsertImageRequested: root.insertImageRequested()
+                        }
+
+                        Keys.priority: Keys.BeforeItem
+                        Keys.onPressed: function(event) {
+                            if ((event.modifiers & Qt.ControlModifier) && !(event.modifiers & Qt.ShiftModifier) && event.key === Qt.Key_V) {
+                                if (Notes.hasClipboardImage()) {
+                                    root.smartPaste()
+                                    event.accepted = true
+                                    return
+                                }
+                            }
+                            if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
+                                const tabPos = renderer.editKey(cursorPosition, selectionStart, selectionEnd, event.key, event.modifiers)
+                                if (tabPos >= 0) {
+                                    cursorPosition = tabPos
+                                    event.accepted = true
+                                    return
+                                }
+                            }
+                            if (event.modifiers === Qt.NoModifier) {
+                                const pos = renderer.editKey(cursorPosition, selectionStart, selectionEnd, event.key, event.modifiers)
+                                if (pos >= 0) {
+                                    cursorPosition = pos
+                                    event.accepted = true
+                                } else if (selectionStart === selectionEnd && (event.key === Qt.Key_Left || event.key === Qt.Key_Right)) {
+                                    const direction = event.key === Qt.Key_Left ? -1 : 1
+                                    cursorPosition = renderer.moveCursor(cursorPosition + direction, direction)
+                                    event.accepted = true
+                                } else if (event.key === Qt.Key_Home) {
+                                    const start = cursorPosition > 0 ? text.lastIndexOf("\n", cursorPosition - 1) + 1 : 0
+                                    cursorPosition = renderer.moveCursor(start, 0)
+                                    event.accepted = true
+                                }
+                            }
+                        }
+
+                        Component.onCompleted: {
+                            renderer.setDocumentDirectoryQuiet(Notes.currentDirectory)
+                            Notes.attachEditor(textDocument)
+                        }
+
+                        onCursorRectangleChanged: {
+                            if (editorFlick.height <= 0 || !activeFocus) return
+                            const topY = y + cursorRectangle.y
+                            const bottomY = topY + cursorRectangle.height
+                            if (topY < editorFlick.contentY + 24) {
+                                editorFlick.scrollToY(topY - 24)
+                            } else if (bottomY > editorFlick.contentY + editorFlick.height - 24) {
+                                editorFlick.scrollToY(bottomY - editorFlick.height + 24)
+                            }
+                        }
+
+                        onCursorPositionChanged: {
+                            if (!renderer) return
+                            if (selectionStart !== selectionEnd) return
+                            const position = renderer.taskContentPosition(cursorPosition)
+                            if (position !== cursorPosition) cursorPosition = position
+                        }
+
+                        Connections {
+                            target: Notes
+                            function onCurrentChanged() {
+                                renderer.setDocumentDirectoryQuiet(Notes.currentDirectory)
+                                Notes.attachEditor(editor.textDocument)
+                                editor.cursorPosition = 0
+                                editorFlick.scrollToY(0)
+                                if (root.pendingAnchor !== "") {
+                                    const frag = root.pendingAnchor
+                                    root.pendingAnchor = ""
+                                    Qt.callLater(function() { root.jumpToAnchor(frag) })
+                                }
+                            }
+                        }
+
+                        MarkdownHighlighter {
+                            id: renderer
+                            textDocument: editor.textDocument
+                            cursorPosition: editor.cursorPosition
+                            editorWidth: Math.round(editor.width)
+                            loadRemoteImages: Settings.loadRemoteImages
+                            accent: root.theme.accent
+                            boldColor: root.theme.boldText
+                            headingColors: root.theme.headingColors
+                            muted: root.theme.secondary
+                            codeBackground: root.theme.codeBg
+                            inlineCodeColor: root.theme.inlineCodeText
+                            searchHighlight: root.theme.searchBg
+                            activeSearchHighlight: root.theme.activeSearchBg
+                            fontSize: Settings.fontSize
+                        }
+
+                        // Ctrl+Click to open links (heading anchors, relative .md files, or external URLs)
+                        TapHandler {
+                            acceptedButtons: Qt.LeftButton
+                            acceptedModifiers: Qt.ControlModifier
+                            gesturePolicy: TapHandler.DragThreshold
+                            onTapped: function(eventPoint) {
+                                const url = renderer.linkAt(editor.positionAt(eventPoint.position.x, eventPoint.position.y))
+                                if (url !== "") root.openLink(url)
+                            }
+                        }
+
+                        // Typed lightweight Repeaters so bullets/rules/code blocks only allocate 1 item each!
+                        Repeater {
+                            model: renderer.codeBlocks
+                            delegate: Rectangle {
+                                required property var modelData
+                                readonly property rect loc: {
+                                    editor.contentHeight; editor.width; Settings.fontSize
+                                    return editor.positionToRectangle(Math.min(editor.length, modelData.position))
+                                }
+                                readonly property rect endLoc: {
+                                    editor.contentHeight; editor.width; Settings.fontSize
+                                    return editor.positionToRectangle(Math.min(editor.length, modelData.endPosition))
+                                }
+                                z: -1
+                                x: editor.leftPadding
+                                y: loc.y
+                                width: Math.max(40, editor.width - x - editor.rightPadding)
+                                height: Math.max(loc.height, endLoc.y + endLoc.height - loc.y)
+                                color: root.theme.codeBg
+                                radius: root.theme.radius
+                                border.width: 1
+                                border.color: root.theme.codeBorder
+                            }
+                        }
+
+                        Repeater {
+                            model: renderer.bullets
+                            delegate: Text {
+                                required property var modelData
+                                readonly property rect loc: {
+                                    editor.contentHeight; editor.width; Settings.fontSize
+                                    return editor.positionToRectangle(Math.min(editor.length, modelData.position))
+                                }
+                                z: 2
+                                x: editor.leftPadding + (modelData.indent || 0) + 4
+                                y: loc.y
+                                text: (modelData.level || 0) === 0 ? "•" : ((modelData.level || 0) === 1 ? "◦" : "▪")
+                                color: root.theme.accent
+                                font: editor.font
+                            }
+                        }
+
+                        Repeater {
+                            model: renderer.rules
+                            delegate: Rectangle {
+                                required property var modelData
+                                readonly property rect loc: {
+                                    editor.contentHeight; editor.width; Settings.fontSize
+                                    return editor.positionToRectangle(Math.min(editor.length, modelData.position))
+                                }
+                                z: 2
+                                x: loc.x
+                                y: loc.y + loc.height / 2
+                                width: Math.max(40, editor.width - x - editor.rightPadding)
+                                height: 1
+                                color: root.theme.border
+                            }
+                        }
+
+                        Repeater {
+                            model: renderer.tasks
+                            delegate: Rectangle {
+                                id: taskBox
+                                required property var modelData
+                                readonly property rect loc: {
+                                    editor.contentHeight; editor.width; Settings.fontSize
+                                    return editor.positionToRectangle(Math.min(editor.length, modelData.position))
+                                }
+                                z: 2
+                                width: Math.max(13, Math.round(editor.font.pixelSize * 0.88))
+                                height: width
+                                x: editor.leftPadding + (modelData.indent || 0) + 2
+                                y: loc.y + (loc.height - height) / 2
+                                radius: 3
+                                color: modelData.checked ? root.theme.accent : "transparent"
+                                border.color: root.theme.accent
+                                border.width: 1.5
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: "✓"
+                                    visible: taskBox.modelData.checked || false
+                                    color: "#ffffff"
+                                    font.family: editor.font.family
+                                    font.pixelSize: Math.round(taskBox.height * 0.82)
+                                    font.bold: true
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        editor.forceActiveFocus()
+                                        renderer.toggleTask(taskBox.modelData.position)
+                                    }
+                                }
+                            }
+                        }
+
+                        Repeater {
+                            model: renderer.images
+                            delegate: Rectangle {
+                                id: imageFrame
+                                required property var modelData
+                                readonly property rect loc: {
+                                    editor.contentHeight; editor.width; Settings.fontSize
+                                    return editor.positionToRectangle(Math.min(editor.length, modelData.position))
+                                }
+                                z: 2
+                                x: editor.leftPadding
+                                y: loc.y + 4
+                                width: modelData.displayWidth
+                                height: modelData.displayHeight
+                                radius: root.theme.radius
+                                color: (modelData.blocked || modelData.loading || modelData.missing)
+                                    ? root.theme.surfaceBg : "transparent"
+                                border.width: (modelData.blocked || modelData.loading || modelData.missing || imgMouse.containsMouse) ? 1 : 0
+                                border.color: imgMouse.containsMouse ? root.theme.accent : root.theme.border
+                                clip: true
+
+                                Image {
+                                    id: inlineImg
+                                    anchors.fill: parent
+                                    visible: !imageFrame.modelData.blocked
+                                        && !imageFrame.modelData.loading
+                                        && !imageFrame.modelData.missing
+                                        && imageFrame.modelData.url !== ""
+                                    source: visible ? imageFrame.modelData.url : ""
+                                    fillMode: Image.PreserveAspectFit
+                                    asynchronous: true
+                                    autoTransform: true
+                                    smooth: true
+                                    mipmap: true
+                                    sourceSize.width: visible ? Math.round(imageFrame.modelData.displayWidth * Screen.devicePixelRatio) : 0
+                                    sourceSize.height: visible ? Math.round(imageFrame.modelData.displayHeight * Screen.devicePixelRatio) : 0
+                                }
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 10
+                                    anchors.rightMargin: 10
+                                    visible: !inlineImg.visible
+                                    spacing: 8
+
+                                    Text {
+                                        Layout.fillWidth: true
+                                        elide: Text.ElideRight
+                                        font.pixelSize: 12
+                                        color: imageFrame.modelData.missing ? root.theme.urgent : root.theme.secondary
+                                        text: imageFrame.modelData.blocked
+                                            ? "Remote image hidden (" + (imageFrame.modelData.alt || imageFrame.modelData.url) + ") — click to enable in Settings"
+                                            : imageFrame.modelData.loading
+                                            ? "Loading remote image…"
+                                            : "Image not found: " + (imageFrame.modelData.alt || "click to edit path")
+                                    }
+                                }
+
+                                Rectangle {
+                                    visible: inlineImg.visible && imgMouse.containsMouse
+                                    anchors.right: parent.right
+                                    anchors.bottom: parent.bottom
+                                    anchors.margins: 6
+                                    radius: 4
+                                    color: Qt.rgba(0, 0, 0, 0.65)
+                                    implicitWidth: hintText.implicitWidth + 12
+                                    implicitHeight: hintText.implicitHeight + 6
+
+                                    Text {
+                                        id: hintText
+                                        anchors.centerIn: parent
+                                        color: "#ffffff"
+                                        font.pixelSize: 11
+                                        text: imageFrame.modelData.href !== ""
+                                            ? "Click to edit · Ctrl+Click to open link"
+                                            : "Click to edit · Ctrl+Click to open image"
+                                    }
+                                }
+
+                                MouseArea {
+                                    id: imgMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: function(mouse) {
+                                        if (imageFrame.modelData.blocked) {
+                                            root.openSettingsRequested()
+                                            return
+                                        }
+                                        if (mouse.modifiers & Qt.ControlModifier) {
+                                            const target = imageFrame.modelData.href !== ""
+                                                ? imageFrame.modelData.href
+                                                : imageFrame.modelData.url
+                                            if (target !== "") Qt.openUrlExternally(target)
+                                            return
+                                        }
+                                        editor.cursorPosition = imageFrame.modelData.position
+                                        editor.forceActiveFocus()
+                                    }
+                                }
+                            }
+                        }
+
+                        Repeater {
+                            model: renderer.tableRows
+                            delegate: Rectangle {
+                                id: tableRowFrame
+                                required property var modelData
+                                readonly property rect loc: {
+                                    editor.contentHeight; editor.width; Settings.fontSize
+                                    return editor.positionToRectangle(Math.min(editor.length, modelData.position))
+                                }
+                                z: 2
+                                x: editor.leftPadding
+                                y: loc.y
+                                width: modelData.tableWidth
+                                height: modelData.rowHeight
+                                color: modelData.isHeader ? root.theme.surfaceBg : "transparent"
+                                border.width: 1
+                                border.color: root.theme.border
+
+                                Row {
+                                    anchors.fill: parent
+
+                                    Repeater {
+                                        model: tableRowFrame.modelData.cells
+                                        delegate: Item {
+                                            id: cellItem
+                                            required property var modelData
+                                            required property int index
+                                            width: tableRowFrame.width / Math.max(1, tableRowFrame.modelData.cells.length)
+                                            height: tableRowFrame.height
+
+                                            Rectangle {
+                                                visible: cellItem.index > 0
+                                                anchors.left: parent.left
+                                                anchors.top: parent.top
+                                                anchors.bottom: parent.bottom
+                                                width: 1
+                                                color: root.theme.border
+                                            }
+
+                                            Item {
+                                                visible: cellItem.modelData.kind === "image"
+                                                anchors.fill: parent
+                                                anchors.margins: 6
+
+                                                Image {
+                                                    id: cellImg
+                                                    visible: cellItem.modelData.kind === "image"
+                                                        && !cellItem.modelData.blocked
+                                                        && !cellItem.modelData.loading
+                                                        && !cellItem.modelData.missing
+                                                        && cellItem.modelData.url !== ""
+                                                    width: Math.min(parent.width, cellItem.modelData.displayWidth || parent.width)
+                                                    height: Math.min(parent.height, cellItem.modelData.displayHeight || parent.height)
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    anchors.horizontalCenter: cellItem.modelData.align === "center" ? parent.horizontalCenter : undefined
+                                                    anchors.left: cellItem.modelData.align === "left" ? parent.left : undefined
+                                                    anchors.right: cellItem.modelData.align === "right" ? parent.right : undefined
+                                                    source: visible ? cellItem.modelData.url : ""
+                                                    fillMode: Image.PreserveAspectFit
+                                                    asynchronous: true
+                                                    autoTransform: true
+                                                    smooth: true
+                                                    mipmap: true
+                                                    sourceSize.width: visible ? Math.round((cellItem.modelData.displayWidth || 200) * Screen.devicePixelRatio) : 0
+                                                    sourceSize.height: visible ? Math.round((cellItem.modelData.displayHeight || 150) * Screen.devicePixelRatio) : 0
+                                                }
+
+                                                Text {
+                                                    visible: cellItem.modelData.kind === "image" && !cellImg.visible
+                                                    anchors.fill: parent
+                                                    verticalAlignment: Text.AlignVCenter
+                                                    horizontalAlignment: cellItem.modelData.align === "center" ? Text.AlignHCenter
+                                                        : cellItem.modelData.align === "right" ? Text.AlignRight : Text.AlignLeft
+                                                    elide: Text.ElideRight
+                                                    font.pixelSize: 12
+                                                    color: cellItem.modelData.missing ? root.theme.urgent : root.theme.secondary
+                                                    text: cellItem.modelData.blocked ? "Remote image hidden"
+                                                        : cellItem.modelData.loading ? "Loading…"
+                                                        : "Image not found: " + (cellItem.modelData.alt || "")
+                                                }
+
+                                                Rectangle {
+                                                    visible: cellImg.visible && cellImgMouse.containsMouse
+                                                    anchors.right: parent.right
+                                                    anchors.bottom: parent.bottom
+                                                    anchors.margins: 4
+                                                    radius: 4
+                                                    color: Qt.rgba(0, 0, 0, 0.65)
+                                                    implicitWidth: cellHint.implicitWidth + 10
+                                                    implicitHeight: cellHint.implicitHeight + 4
+
+                                                    Text {
+                                                        id: cellHint
+                                                        anchors.centerIn: parent
+                                                        color: "#ffffff"
+                                                        font.pixelSize: 10
+                                                        text: cellItem.modelData.href !== ""
+                                                            ? "Click to edit · Ctrl+Click link"
+                                                            : "Click to edit · Ctrl+Click image"
+                                                    }
+                                                }
+
+                                                MouseArea {
+                                                    id: cellImgMouse
+                                                    anchors.fill: parent
+                                                    hoverEnabled: true
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: function(mouse) {
+                                                        if (cellItem.modelData.blocked) {
+                                                            root.openSettingsRequested()
+                                                            return
+                                                        }
+                                                        if (mouse.modifiers & Qt.ControlModifier) {
+                                                            const target = cellItem.modelData.href !== ""
+                                                                ? cellItem.modelData.href
+                                                                : cellItem.modelData.url
+                                                            if (target !== "") Qt.openUrlExternally(target)
+                                                            return
+                                                        }
+                                                        editor.cursorPosition = tableRowFrame.modelData.position
+                                                        editor.forceActiveFocus()
+                                                    }
+                                                }
+                                            }
+
+                                            Text {
+                                                visible: cellItem.modelData.kind === "text"
+                                                anchors.fill: parent
+                                                anchors.leftMargin: 8
+                                                anchors.rightMargin: 8
+                                                anchors.topMargin: 4
+                                                anchors.bottomMargin: 4
+                                                verticalAlignment: Text.AlignVCenter
+                                                horizontalAlignment: cellItem.modelData.align === "center" ? Text.AlignHCenter
+                                                    : cellItem.modelData.align === "right" ? Text.AlignRight : Text.AlignLeft
+                                                textFormat: Text.RichText
+                                                text: cellItem.modelData.kind === "text" ? (cellItem.modelData.html || "") : ""
+                                                color: root.theme.text
+                                                font.family: editor.font.family
+                                                font.pixelSize: Math.max(12, editor.font.pixelSize - 1)
+                                                font.bold: tableRowFrame.modelData.isHeader || false
+                                                wrapMode: Text.Wrap
+                                                onLinkActivated: function(link) {
+                                                    root.openLink(link)
+                                                }
+
+                                                MouseArea {
+                                                    anchors.fill: parent
+                                                    acceptedButtons: Qt.LeftButton
+                                                    propagateComposedEvents: true
+                                                    onClicked: function(mouse) {
+                                                        if (parent.linkAt(mouse.x, mouse.y) !== "") {
+                                                            mouse.accepted = false
+                                                            return
+                                                        }
+                                                        editor.cursorPosition = tableRowFrame.modelData.position
+                                                        editor.forceActiveFocus()
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Drag & drop files (Markdown files open in sidebar; images import into assets/)
+            DropArea {
+                id: dropZone
+                anchors.fill: parent
+                onEntered: function(drag) {
+                    if (drag.hasUrls) drag.accept(Qt.CopyAction)
+                }
+                onDropped: function(drop) {
+                    if (!drop.hasUrls) return
+                    const mdUrls = []
+                    for (let i = 0; i < drop.urls.length; ++i) {
+                        const s = drop.urls[i].toString()
+                        if (/\.(png|jpe?g|gif|webp|svg|bmp)$/i.test(s)) {
+                            root.insertImageFromPath(s)
+                        } else {
+                            mdUrls.push(s)
+                        }
+                    }
+                    if (mdUrls.length > 0) root.externalFilesDropped(mdUrls)
+                }
+            }
+
+            Rectangle {
+                anchors.fill: parent
+                visible: dropZone.containsDrag
+                color: Qt.rgba(root.theme.accent.r, root.theme.accent.g, root.theme.accent.b, 0.12)
+                border.color: root.theme.accent
+                border.width: 2
+                radius: root.theme.radius
+                anchors.margins: 8
+
+                Text {
+                    anchors.centerIn: parent
+                    text: "Drop Markdown files to open, or images to insert"
+                    color: root.theme.accent
+                    font.pixelSize: 15
+                    font.bold: true
+                }
+            }
+        }
+
+        // Status footer
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 28
+            color: root.theme.toolbarBg
+
+            Rectangle {
+                anchors.top: parent.top
+                width: parent.width
+                height: 1
+                color: root.theme.border
+            }
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 12
+                anchors.rightMargin: 12
+                spacing: 14
+
+                Text {
+                    id: pathLabel
+                    Layout.fillWidth: true
+                    elide: Text.ElideMiddle
+                    color: root.theme.secondary
+                    font.pixelSize: 11
+                    text: Notes.ready ? Notes.currentPath : "No document open"
+
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: if (Notes.currentPath !== "") Notes.copyPathToClipboard(Notes.currentPath)
+                    }
+                    ToolTip.visible: pathHover.hovered && Notes.currentPath !== ""
+                    ToolTip.text: "Click to copy path"
+                    HoverHandler { id: pathHover }
+                }
+
+                Text {
+                    visible: Notes.ready
+                    color: root.theme.secondary
+                    font.pixelSize: 11
+                    text: "Ln " + root.cursorLine + ", Col " + root.cursorCol
+                }
+
+                Text {
+                    visible: Notes.ready
+                    color: root.theme.secondary
+                    font.pixelSize: 11
+                    text: Notes.wordCount + " words · " + Notes.charCount + " chars"
+                }
+
+                Text {
+                    color: Notes.error !== "" ? root.theme.urgent : root.theme.secondary
+                    font.pixelSize: 11
+                    font.bold: Notes.hasConflict
+                    text: Notes.hasConflict ? "Conflict"
+                        : Notes.error !== "" ? "Save error"
+                        : Notes.dirty ? "Saving…"
+                        : "Saved"
+                }
+            }
+        }
+    }
+}

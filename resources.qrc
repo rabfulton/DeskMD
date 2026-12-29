@@ -1,0 +1,16 @@
+<RCC>
+    <qresource prefix="/">
+        <file>assets/deskmd.svg</file>
+        <file>qml/Main.qml</file>
+        <file>qml/Theme.qml</file>
+        <file>qml/DesktopFlickable.qml</file>
+        <file>qml/IconButton.qml</file>
+        <file>qml/EditorMenu.qml</file>
+        <file>qml/FindBar.qml</file>
+        <file>qml/Sidebar.qml</file>
+        <file>qml/EditorPane.qml</file>
+        <file>qml/SettingsDialog.qml</file>
+        <file>qml/RenameDialog.qml</file>
+        <file>qml/ConfirmDialog.qml</file>
+    </qresource>
+</RCC>
