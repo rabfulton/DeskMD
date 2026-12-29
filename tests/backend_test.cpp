@@ -74,6 +74,7 @@ class BackendTest : public QObject {
 private slots:
     void initTestCase() {
         qmlRegisterType<MarkdownHighlighter>("DeskMD", 1, 0, "MarkdownHighlighter");
+        Q_INIT_RESOURCE(qmlcache_deskmd_qml);
         QSettings::setDefaultFormat(QSettings::IniFormat);
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_settingsDir.path());
     }
@@ -1423,6 +1424,46 @@ private slots:
         QVERIFY(visibleText(doc).startsWith("Check DeskMD and Guide."));
         QCOMPARE(hl.linkAt(source.indexOf("DeskMD")), QString("https://github.com/rabfulton/DeskMD"));
         QCOMPARE(hl.linkAt(source.indexOf("Guide")), QString("docs/guide.md"));
+    }
+
+    void lazyDialogsFindBarAndMenusLoadOnDemand() {
+        QTemporaryDir dir;
+        AppSettings settings;
+        settings.setNotesDirectory(dir.filePath("Notes"));
+        NoteStore notes;
+        QVERIFY(notes.initialize(settings.notesDirectory()));
+        Keybindings keys(dir.filePath("shortcuts.ini"));
+
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("Settings", &settings);
+        engine.rootContext()->setContextProperty("Notes", &notes);
+        engine.rootContext()->setContextProperty("Keybindings", &keys);
+        engine.rootContext()->setContextProperty("AppVersion", "test");
+        engine.load(QUrl("qrc:/qml/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window != nullptr);
+        QCoreApplication::processEvents();
+
+        // Trigger lazy FindBar via Ctrl+F.
+        QTest::keyClick(window, Qt::Key_F, Qt::ControlModifier);
+        QCoreApplication::processEvents();
+        QTest::keyClick(window, Qt::Key_Escape);
+        QCoreApplication::processEvents();
+
+        // Trigger lazy SettingsDialog, RenameDialog, ConfirmDialog, and FileDialogs via Main.qml helpers.
+        QVERIFY(QMetaObject::invokeMethod(window, "openSettingsDialog"));
+        QCoreApplication::processEvents();
+        QVERIFY(QMetaObject::invokeMethod(window, "openRenameDialog",
+            Q_ARG(QVariant, notes.currentPath()), Q_ARG(QVariant, notes.currentName())));
+        QCoreApplication::processEvents();
+        QVERIFY(QMetaObject::invokeMethod(window, "requestDelete",
+            Q_ARG(QVariant, notes.currentPath()), Q_ARG(QVariant, notes.currentTitle())));
+        QCoreApplication::processEvents();
+        QVariant dialogs;
+        QVERIFY(QMetaObject::invokeMethod(window, "ensureFileDialogs", Q_RETURN_ARG(QVariant, dialogs)));
+        QVERIFY(dialogs.value<QObject *>() != nullptr);
     }
 };
 

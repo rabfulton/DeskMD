@@ -103,7 +103,7 @@ private:
     bool isInNotesDirectory(const QString &path) const;
     NoteDocument *ensureLoaded(const QString &path);
     void cacheTitle(const NoteDocument *doc);
-    bool activatePath(const QString &path);
+    bool activatePath(const QString &path, bool persistSession = true);
     bool fail(const QString &message);
     void clearError();
     void watchFiles();
@@ -117,12 +117,15 @@ private:
     QVariantMap entryForPath(const QString &path, bool external) const;
 
     QString m_directory;
+    QString m_displayDirectory;
+    QString m_lastActivePath;
     QString m_error;
     QString m_filterText;
     NoteDocument *m_current = nullptr;
     QHash<QString, NoteDocument *> m_documents;
     QHash<QQuickTextDocument *, NoteEditor *> m_editors;
     QStringList m_notePaths;
+    QHash<QString, QDateTime> m_noteModifiedTimes;
     QStringList m_openExternalPaths;
     QSet<QString> m_rawPaths;
     QVariantMap m_cachedTitles;

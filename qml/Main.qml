@@ -1,10 +1,11 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Dialogs
 import QtQuick.Layouts
 
 ApplicationWindow {
     id: window
+    width: Settings.initialWindowWidth
+    height: Settings.initialWindowHeight
     minimumWidth: 560
     minimumHeight: 400
     title: (Notes.dirty ? "• " : "") + (Notes.ready ? Notes.currentTitle + " — DeskMD" : "DeskMD")
@@ -17,9 +18,14 @@ ApplicationWindow {
     palette.button: appTheme.surfaceBg
     palette.buttonText: appTheme.text
     palette.highlight: appTheme.accent
-    palette.highlightedText: "#ffffff"
+    palette.highlightedText: appTheme.accentText
+    palette.link: appTheme.accent
+    palette.toolTipBase: appTheme.surfaceBg
+    palette.toolTipText: appTheme.text
     palette.placeholderText: appTheme.subtle
     palette.mid: appTheme.border
+    palette.dark: appTheme.isDark ? Qt.darker(appTheme.surfaceBg, 1.45) : Qt.darker(appTheme.surfaceBg, 1.25)
+    palette.light: appTheme.isDark ? Qt.lighter(appTheme.surfaceBg, 1.35) : "#ffffff"
 
     Theme {
         id: appTheme
@@ -31,21 +37,47 @@ ApplicationWindow {
         Notes.saveAll()
     }
 
+    function ensureFileDialogs() {
+        if (!fileDialogsLoader.item) {
+            fileDialogsLoader.setSource(Qt.resolvedUrl("FileDialogs.qml"))
+        }
+        return fileDialogsLoader.item
+    }
+
+    function openSettingsDialog() {
+        if (!settingsDialogLoader.item) {
+            settingsDialogLoader.setSource(Qt.resolvedUrl("SettingsDialog.qml"), { theme: appTheme })
+        }
+        if (settingsDialogLoader.item) settingsDialogLoader.item.open()
+    }
+
+    function openRenameDialog(path, currentName) {
+        if (!renameDialogLoader.item) {
+            renameDialogLoader.setSource(Qt.resolvedUrl("RenameDialog.qml"), { theme: appTheme })
+        }
+        if (renameDialogLoader.item) renameDialogLoader.item.openFor(path, currentName)
+    }
+
     function requestDelete(path, title) {
         if (!Settings.confirmDelete) {
             Notes.deleteNote(path)
             editorPane.focusEditor()
             return
         }
-        confirmDialog.openFor(path, title)
+        if (!confirmDialogLoader.item) {
+            confirmDialogLoader.setSource(Qt.resolvedUrl("ConfirmDialog.qml"), { theme: appTheme })
+        }
+        if (confirmDialogLoader.item) confirmDialogLoader.item.openFor(path, title)
     }
 
     function handleGlobalKey(event) {
-        if (settingsDialog.opened || renameDialog.opened || confirmDialog.opened) return false
+        if ((settingsDialogLoader.item && settingsDialogLoader.item.opened)
+            || (renameDialogLoader.item && renameDialogLoader.item.opened)
+            || (confirmDialogLoader.item && confirmDialogLoader.item.opened)) return false
 
         if (event.key === Qt.Key_Escape) {
-            if (editorPane.findBar.visible) {
-                editorPane.findBar.closeBar()
+            if (editorPane.findBarVisible) {
+                editorPane.closeFindBar()
                 return true
             }
             return false
@@ -56,7 +88,7 @@ ApplicationWindow {
             return true
         }
         if (Keybindings.matches("open_file", event.key, event.modifiers)) {
-            openFileDialog.open()
+            ensureFileDialogs().openFile()
             return true
         }
         if (Keybindings.matches("close_file", event.key, event.modifiers)) {
@@ -99,7 +131,7 @@ ApplicationWindow {
             return true
         }
         if (Keybindings.matches("settings", event.key, event.modifiers)) {
-            settingsDialog.open()
+            openSettingsDialog()
             return true
         }
         if (Keybindings.matches("delete_note", event.key, event.modifiers)) {
@@ -151,7 +183,7 @@ ApplicationWindow {
             return true
         }
         if (event.key === Qt.Key_F3) {
-            if (editorPane.findBar.visible) {
+            if (editorPane.findBarVisible) {
                 if (event.modifiers & Qt.ShiftModifier) editorPane.jumpToMatch(editorPane.markdown.findPrevious(-1))
                 else editorPane.jumpToMatch(editorPane.markdown.findNext(-1))
                 return true
@@ -213,7 +245,7 @@ ApplicationWindow {
                         theme: appTheme
                         labelText: "Open…"
                         tooltipText: "Open external Markdown file (Ctrl+O)"
-                        onClicked: openFileDialog.open()
+                        onClicked: window.ensureFileDialogs().openFile()
                     }
 
                     Rectangle {
@@ -299,7 +331,7 @@ ApplicationWindow {
                             theme: appTheme
                             labelText: "Image"
                             tooltipText: "Insert image from disk"
-                            onClicked: insertImageDialog.open()
+                            onClicked: window.ensureFileDialogs().insertImage()
                         }
                     }
 
@@ -308,7 +340,7 @@ ApplicationWindow {
                     IconButton {
                         theme: appTheme
                         labelText: "Find"
-                        active: editorPane.findBar.visible
+                        active: editorPane.findBarVisible
                         tooltipText: "Find & Replace (Ctrl+F / Ctrl+H)"
                         onClicked: editorPane.openFind(false)
                     }
@@ -318,14 +350,14 @@ ApplicationWindow {
                         labelText: "Save As…"
                         enabled: Notes.ready
                         tooltipText: "Save a copy to another file"
-                        onClicked: saveAsDialog.open()
+                        onClicked: window.ensureFileDialogs().saveAs()
                     }
 
                     IconButton {
                         theme: appTheme
                         labelText: "⚙"
                         tooltipText: "Settings (Ctrl+,)"
-                        onClicked: settingsDialog.open()
+                        onClicked: window.openSettingsDialog()
                     }
                 }
             }
@@ -350,13 +382,13 @@ ApplicationWindow {
                     SplitView.preferredWidth: Settings.sidebarWidth
                     SplitView.minimumWidth: 180
                     SplitView.maximumWidth: 520
-                    onOpenFileRequested: openFileDialog.open()
+                    onOpenFileRequested: window.ensureFileDialogs().openFile()
                     onNewNoteRequested: {
                         Notes.newNote()
                         editorPane.focusEditor()
                     }
                     onRenameRequested: function(path, currentName) {
-                        renameDialog.openFor(path, currentName)
+                        window.openRenameDialog(path, currentName)
                     }
                     onDeleteRequested: function(path, title) {
                         window.requestDelete(path, title)
@@ -369,8 +401,8 @@ ApplicationWindow {
                     theme: appTheme
                     SplitView.fillWidth: true
                     SplitView.minimumWidth: 320
-                    onOpenSettingsRequested: settingsDialog.open()
-                    onInsertImageRequested: insertImageDialog.open()
+                    onOpenSettingsRequested: window.openSettingsDialog()
+                    onInsertImageRequested: window.ensureFileDialogs().insertImage()
                     onExternalFilesDropped: function(urls) {
                         for (let i = 0; i < urls.length; ++i) {
                             Notes.openFile(urls[i])
@@ -382,65 +414,66 @@ ApplicationWindow {
         }
     }
 
-    // Native File / Folder Dialogs
-    FileDialog {
-        id: openFileDialog
-        title: "Open Markdown File"
-        nameFilters: ["Markdown files (*.md *.markdown)", "Text files (*.txt)", "All files (*)"]
-        onAccepted: {
-            Notes.openFile(selectedFile.toString())
+    // Lazily loaded Native File / Folder Dialogs (avoids loading QtQuick.Dialogs on startup)
+    Loader {
+        id: fileDialogsLoader
+    }
+
+    Connections {
+        target: fileDialogsLoader.item
+        function onOpenFileAccepted(url) {
+            Notes.openFile(url)
+            editorPane.focusEditor()
+        }
+        function onSaveAsAccepted(url) {
+            Notes.saveAs(url)
+            editorPane.focusEditor()
+        }
+        function onInsertImageAccepted(url) {
+            editorPane.insertImageFromPath(url)
+        }
+        function onNotesFolderAccepted(url) {
+            Settings.notesDirectory = url
+        }
+    }
+
+    // Lazily loaded QML Dialogs (only instantiated on first open)
+    Loader {
+        id: settingsDialogLoader
+        anchors.fill: parent
+    }
+
+    Connections {
+        target: settingsDialogLoader.item
+        function onBrowseNotesFolderRequested() {
+            window.ensureFileDialogs().browseNotesFolder()
+        }
+        function onClosed() {
             editorPane.focusEditor()
         }
     }
 
-    FileDialog {
-        id: saveAsDialog
-        title: "Save Copy As"
-        fileMode: FileDialog.SaveFile
-        nameFilters: ["Markdown files (*.md)", "All files (*)"]
-        onAccepted: {
-            Notes.saveAs(selectedFile.toString())
-            editorPane.focusEditor()
-        }
+    Loader {
+        id: renameDialogLoader
+        anchors.fill: parent
     }
 
-    FileDialog {
-        id: insertImageDialog
-        title: "Insert Image"
-        nameFilters: ["Images (*.png *.jpg *.jpeg *.webp *.gif *.svg *.bmp)", "All files (*)"]
-        onAccepted: {
-            editorPane.insertImageFromPath(selectedFile.toString())
-        }
-    }
-
-    FolderDialog {
-        id: notesFolderDialog
-        title: "Choose Notes Folder"
-        onAccepted: {
-            Settings.notesDirectory = selectedFolder.toString()
-        }
-    }
-
-    SettingsDialog {
-        id: settingsDialog
-        theme: appTheme
-        onBrowseNotesFolderRequested: notesFolderDialog.open()
-        onClosed: editorPane.focusEditor()
-    }
-
-    RenameDialog {
-        id: renameDialog
-        theme: appTheme
-        onRenameConfirmed: function(path, newName) {
+    Connections {
+        target: renameDialogLoader.item
+        function onRenameConfirmed(path, newName) {
             Notes.renameNote(path, newName)
             editorPane.focusEditor()
         }
     }
 
-    ConfirmDialog {
-        id: confirmDialog
-        theme: appTheme
-        onConfirmed: function(path) {
+    Loader {
+        id: confirmDialogLoader
+        anchors.fill: parent
+    }
+
+    Connections {
+        target: confirmDialogLoader.item
+        function onConfirmed(path) {
             Notes.deleteNote(path)
             editorPane.focusEditor()
         }

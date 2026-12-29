@@ -59,6 +59,14 @@ AppSettings::AppSettings(QObject *parent) : QObject(parent) {
     m_sidebarWidth = qBound(180, s.value(QStringLiteral("sidebarWidth"), 260).toInt(), 520);
     m_showToolbar = s.value(QStringLiteral("showToolbar"), true).toBool();
     m_confirmDelete = s.value(QStringLiteral("confirmDelete"), true).toBool();
+
+    m_windowSize = QSize(s.value(QStringLiteral("windowWidth"), 1080).toInt(),
+                         s.value(QStringLiteral("windowHeight"), 720).toInt());
+    if (auto *screen = QGuiApplication::primaryScreen()) {
+        const QSize extra = s.value(QStringLiteral("windowFrameExtra")).toSize().expandedTo(QSize(0, 0));
+        m_windowSize = m_windowSize.boundedTo(screen->availableGeometry().size() - extra);
+    }
+    m_windowSize = m_windowSize.expandedTo(QSize(560, 400));
 }
 
 QString AppSettings::defaultNotesDirectory() const {
@@ -159,7 +167,9 @@ void AppSettings::restoreWindow(QWindow *window) {
     // when fitting it into the current desktop's usable area.
     const QRect area = screen->availableGeometry();
     m_windowSize = m_windowSize.boundedTo(area.size() - m_frameExtra).expandedTo(window->minimumSize());
-    window->resize(m_windowSize);
+    if (window->size() != m_windowSize) {
+        window->resize(m_windowSize);
+    }
     if (m_framePosition) {
         const QSize room = (area.size() - m_windowSize - m_frameExtra).expandedTo(QSize(0, 0));
         m_framePosition->setX(qBound(area.x(), m_framePosition->x(), area.x() + room.width()));

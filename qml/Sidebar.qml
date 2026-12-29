@@ -18,6 +18,23 @@ Rectangle {
         filterField.selectAll()
     }
 
+    function ensureMenus() {
+        if (!menusLoader.item) {
+            menusLoader.setSource(Qt.resolvedUrl("SidebarMenus.qml"))
+        }
+        return menusLoader.item
+    }
+
+    Loader {
+        id: menusLoader
+    }
+
+    Connections {
+        target: menusLoader.item
+        function onRenameRequested(path, currentName) { root.renameRequested(path, currentName) }
+        function onDeleteRequested(path, title) { root.deleteRequested(path, title) }
+    }
+
     Rectangle {
         anchors.right: parent.right
         anchors.top: parent.top
@@ -88,7 +105,7 @@ Rectangle {
             contentHeight: listColumn.implicitHeight + 16
             wheelStep: 90
 
-            ColumnLayout {
+            Column {
                 id: listColumn
                 objectName: "sidebarRows"
                 width: listFlick.width
@@ -96,33 +113,34 @@ Rectangle {
 
                 // --- OPEN FILES SECTION (External project markdowns) ---
                 Item {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 30
+                    width: listColumn.width
+                    height: 30
                     visible: openRows.count > 0
 
-                    RowLayout {
-                        anchors.fill: parent
+                    Text {
+                        anchors.left: parent.left
                         anchors.leftMargin: 12
+                        anchors.right: openAddBtn.left
+                        anchors.rightMargin: 6
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "OPEN FILES"
+                        color: root.theme.secondary
+                        font.pixelSize: 11
+                        font.bold: true
+                        font.letterSpacing: 0.7
+                    }
+
+                    IconButton {
+                        id: openAddBtn
+                        anchors.right: parent.right
                         anchors.rightMargin: 8
-                        spacing: 6
-
-                        Text {
-                            text: "OPEN FILES"
-                            color: root.theme.secondary
-                            font.pixelSize: 11
-                            font.bold: true
-                            font.letterSpacing: 0.7
-                            Layout.fillWidth: true
-                        }
-
-                        IconButton {
-                            theme: root.theme
-                            labelText: "+"
-                            minWidth: 22
-                            buttonHeight: 22
-                            tooltipText: "Open Markdown file (Ctrl+O)"
-                            onClicked: root.openFileRequested()
-                        }
+                        anchors.verticalCenter: parent.verticalCenter
+                        theme: root.theme
+                        labelText: "+"
+                        minWidth: 22
+                        buttonHeight: 22
+                        tooltipText: "Open Markdown file (Ctrl+O)"
+                        onClicked: root.openFileRequested()
                     }
                 }
 
@@ -132,10 +150,9 @@ Rectangle {
                     delegate: Loader {
                         id: openRow
                         required property var modelData
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 50
-                        Layout.leftMargin: 6
-                        Layout.rightMargin: 6
+                        x: 6
+                        width: Math.max(0, listColumn.width - 12)
+                        height: 50
 
                         // Keep only visible cards and a small scrolling buffer alive.
                         active: y > 0 && y < listFlick.contentY + listFlick.height + 100
@@ -162,12 +179,11 @@ Rectangle {
                             }
 
                             MouseArea {
-                                id: openHover
                                 anchors.fill: parent
                                 acceptedButtons: Qt.LeftButton | Qt.RightButton
                                 onClicked: function(mouse) {
                                     if (mouse.button === Qt.RightButton) {
-                                        openItemMenu.popup()
+                                        root.ensureMenus().popupOpenMenu(openCard, openRow.modelData, mouse.x, mouse.y)
                                     } else {
                                         Notes.selectPath(openRow.modelData.path)
                                         root.noteSelected()
@@ -175,121 +191,112 @@ Rectangle {
                                 }
                             }
 
-                            RowLayout {
-                                anchors.fill: parent
+                            Text {
+                                id: openTitle
+                                anchors.left: parent.left
                                 anchors.leftMargin: 10
+                                anchors.right: openDirtyDot.visible ? openDirtyDot.left
+                                    : (closeOpenBtn.visible ? closeOpenBtn.left : parent.right)
                                 anchors.rightMargin: 6
-                                spacing: 4
-
-                                ColumnLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 2
-
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 5
-
-                                        Text {
-                                            text: openRow.modelData.title
-                                            color: openRow.modelData.missing ? root.theme.urgent : root.theme.text
-                                            font.pixelSize: 13
-                                            font.bold: openRow.modelData.active
-                                            elide: Text.ElideRight
-                                            Layout.fillWidth: true
-                                        }
-
-                                        Rectangle {
-                                            visible: openRow.modelData.dirty
-                                            width: 7
-                                            height: 7
-                                            radius: 3.5
-                                            color: root.theme.accent
-                                        }
-                                    }
-
-                                    Text {
-                                        text: openRow.modelData.missing
-                                            ? "Missing · " + openRow.modelData.folder
-                                            : openRow.modelData.name + " · " + openRow.modelData.folder
-                                        color: openRow.modelData.missing ? root.theme.urgent : root.theme.secondary
-                                        font.pixelSize: 11
-                                        elide: Text.ElideMiddle
-                                        Layout.fillWidth: true
-                                    }
-                                }
-
-                                IconButton {
-                                    id: closeOpenBtn
-                                    theme: root.theme
-                                    visible: rowHover.hovered || closeOpenBtn.hovered || openRow.modelData.active || openRow.modelData.missing
-                                    danger: openRow.modelData.missing
-                                    labelText: "✕"
-                                    minWidth: 22
-                                    buttonHeight: 22
-                                    tooltipText: openRow.modelData.missing ? "Remove missing file from sidebar" : "Close file (keeps file on disk)"
-                                    onClicked: Notes.closeOpenFile(openRow.modelData.path, openRow.modelData.missing)
-                                }
+                                anchors.top: parent.top
+                                anchors.topMargin: 8
+                                text: openRow.modelData.title
+                                color: openRow.modelData.missing ? root.theme.urgent : root.theme.text
+                                font.pixelSize: 13
+                                font.bold: openRow.modelData.active
+                                elide: Text.ElideRight
                             }
 
-                            Menu {
-                                id: openItemMenu
-                                MenuItem {
-                                    text: "Close File"
-                                    onTriggered: Notes.closeOpenFile(openRow.modelData.path, openRow.modelData.missing)
-                                }
-                                MenuSeparator {}
-                                MenuItem {
-                                    text: "Copy Full Path"
-                                    onTriggered: Notes.copyPathToClipboard(openRow.modelData.path)
-                                }
-                                MenuItem {
-                                    text: "Open Containing Folder"
-                                    onTriggered: Notes.revealInFileManager(openRow.modelData.path)
-                                }
+                            Rectangle {
+                                id: openDirtyDot
+                                visible: openRow.modelData.dirty
+                                anchors.right: closeOpenBtn.visible ? closeOpenBtn.left : parent.right
+                                anchors.rightMargin: 6
+                                anchors.verticalCenter: openTitle.verticalCenter
+                                width: 7
+                                height: 7
+                                radius: 3.5
+                                color: root.theme.accent
+                            }
+
+                            Text {
+                                anchors.left: parent.left
+                                anchors.leftMargin: 10
+                                anchors.right: closeOpenBtn.visible ? closeOpenBtn.left : parent.right
+                                anchors.rightMargin: 6
+                                anchors.bottom: parent.bottom
+                                anchors.bottomMargin: 8
+                                text: openRow.modelData.missing
+                                    ? "Missing · " + openRow.modelData.folder
+                                    : openRow.modelData.name + " · " + openRow.modelData.folder
+                                color: openRow.modelData.missing ? root.theme.urgent : root.theme.secondary
+                                font.pixelSize: 11
+                                elide: Text.ElideMiddle
+                            }
+
+                            IconButton {
+                                id: closeOpenBtn
+                                anchors.right: parent.right
+                                anchors.rightMargin: 6
+                                anchors.verticalCenter: parent.verticalCenter
+                                theme: root.theme
+                                visible: rowHover.hovered || closeOpenBtn.hovered || openRow.modelData.active || openRow.modelData.missing
+                                danger: openRow.modelData.missing
+                                labelText: "✕"
+                                minWidth: 22
+                                buttonHeight: 22
+                                tooltipText: openRow.modelData.missing ? "Remove missing file from sidebar" : "Close file (keeps file on disk)"
+                                onClicked: Notes.closeOpenFile(openRow.modelData.path, openRow.modelData.missing)
                             }
                         }
                     }
                 }
 
-                Rectangle {
+                Item {
                     visible: openRows.count > 0
-                    Layout.fillWidth: true
-                    Layout.topMargin: 6
-                    Layout.bottomMargin: 2
-                    Layout.leftMargin: 12
-                    Layout.rightMargin: 12
-                    height: 1
-                    color: root.theme.border
+                    width: listColumn.width
+                    height: 9
+
+                    Rectangle {
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 12
+                        y: 6
+                        height: 1
+                        color: root.theme.border
+                    }
                 }
 
                 // --- NOTES SECTION ---
                 Item {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 30
+                    width: listColumn.width
+                    height: 30
 
-                    RowLayout {
-                        anchors.fill: parent
+                    Text {
+                        anchors.left: parent.left
                         anchors.leftMargin: 12
+                        anchors.right: newNoteBtn.left
+                        anchors.rightMargin: 6
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "NOTES"
+                        color: root.theme.secondary
+                        font.pixelSize: 11
+                        font.bold: true
+                        font.letterSpacing: 0.7
+                    }
+
+                    IconButton {
+                        id: newNoteBtn
+                        anchors.right: parent.right
                         anchors.rightMargin: 8
-                        spacing: 6
-
-                        Text {
-                            text: "NOTES"
-                            color: root.theme.secondary
-                            font.pixelSize: 11
-                            font.bold: true
-                            font.letterSpacing: 0.7
-                            Layout.fillWidth: true
-                        }
-
-                        IconButton {
-                            theme: root.theme
-                            labelText: "+"
-                            minWidth: 22
-                            buttonHeight: 22
-                            tooltipText: "New note (Ctrl+N)"
-                            onClicked: root.newNoteRequested()
-                        }
+                        anchors.verticalCenter: parent.verticalCenter
+                        theme: root.theme
+                        labelText: "+"
+                        minWidth: 22
+                        buttonHeight: 22
+                        tooltipText: "New note (Ctrl+N)"
+                        onClicked: root.newNoteRequested()
                     }
                 }
 
@@ -299,15 +306,15 @@ Rectangle {
                     delegate: Loader {
                         id: noteRow
                         required property var modelData
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: noteRow.modelData.preview !== "" ? 56 : 44
-                        Layout.leftMargin: 6
-                        Layout.rightMargin: 6
+                        x: 6
+                        width: Math.max(0, listColumn.width - 12)
+                        height: noteRow.modelData.preview !== "" ? 56 : 44
 
                         // Keep only visible cards and a small scrolling buffer alive.
                         active: y > 0 && y < listFlick.contentY + listFlick.height + 100
                             && y + height > listFlick.contentY - 100
                         sourceComponent: Rectangle {
+                            id: noteCard
                             radius: root.theme.radius
                             color: noteRow.modelData.active ? root.theme.activeBg
                                 : noteHover.containsMouse ? root.theme.hoverBg : "transparent"
@@ -330,7 +337,7 @@ Rectangle {
                                 acceptedButtons: Qt.LeftButton | Qt.RightButton
                                 onClicked: function(mouse) {
                                     if (mouse.button === Qt.RightButton) {
-                                        noteItemMenu.popup()
+                                        root.ensureMenus().popupNoteMenu(noteCard, noteRow.modelData, mouse.x, mouse.y)
                                     } else {
                                         Notes.selectPath(noteRow.modelData.path)
                                         root.noteSelected()
@@ -338,90 +345,73 @@ Rectangle {
                                 }
                             }
 
-                            ColumnLayout {
-                                anchors.fill: parent
+                            Text {
+                                id: noteTitle
+                                anchors.left: parent.left
                                 anchors.leftMargin: 10
-                                anchors.rightMargin: 10
+                                anchors.right: noteDirtyDot.visible ? noteDirtyDot.left : parent.right
+                                anchors.rightMargin: noteDirtyDot.visible ? 5 : 10
+                                anchors.top: parent.top
                                 anchors.topMargin: 6
-                                anchors.bottomMargin: 6
-                                spacing: 2
-
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 5
-
-                                    Text {
-                                        text: noteRow.modelData.title
-                                        color: root.theme.text
-                                        font.pixelSize: 13
-                                        font.bold: noteRow.modelData.active
-                                        elide: Text.ElideRight
-                                        Layout.fillWidth: true
-                                    }
-
-                                    Rectangle {
-                                        visible: noteRow.modelData.dirty
-                                        width: 7
-                                        height: 7
-                                        radius: 3.5
-                                        color: root.theme.accent
-                                    }
-                                }
-
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 6
-
-                                    Text {
-                                        visible: noteRow.modelData.preview !== ""
-                                        text: noteRow.modelData.preview
-                                        color: root.theme.secondary
-                                        font.pixelSize: 11
-                                        elide: Text.ElideRight
-                                        Layout.fillWidth: true
-                                    }
-
-                                    Text {
-                                        text: noteRow.modelData.modified
-                                        color: root.theme.subtle
-                                        font.pixelSize: 10
-                                        Layout.alignment: Qt.AlignRight
-                                    }
-                                }
+                                text: noteRow.modelData.title
+                                color: root.theme.text
+                                font.pixelSize: 13
+                                font.bold: noteRow.modelData.active
+                                elide: Text.ElideRight
                             }
 
-                            Menu {
-                                id: noteItemMenu
-                                MenuItem {
-                                    text: "Rename…"
-                                    onTriggered: root.renameRequested(noteRow.modelData.path, noteRow.modelData.name)
-                                }
-                                MenuItem {
-                                    text: "Copy Full Path"
-                                    onTriggered: Notes.copyPathToClipboard(noteRow.modelData.path)
-                                }
-                                MenuItem {
-                                    text: "Open Containing Folder"
-                                    onTriggered: Notes.revealInFileManager(noteRow.modelData.path)
-                                }
-                                MenuSeparator {}
-                                MenuItem {
-                                    text: "Move to Trash"
-                                    onTriggered: root.deleteRequested(noteRow.modelData.path, noteRow.modelData.title)
-                                }
+                            Rectangle {
+                                id: noteDirtyDot
+                                visible: noteRow.modelData.dirty
+                                anchors.right: parent.right
+                                anchors.rightMargin: 10
+                                anchors.verticalCenter: noteTitle.verticalCenter
+                                width: 7
+                                height: 7
+                                radius: 3.5
+                                color: root.theme.accent
+                            }
+
+                            Text {
+                                visible: noteRow.modelData.preview !== ""
+                                anchors.left: parent.left
+                                anchors.leftMargin: 10
+                                anchors.right: noteModTime.left
+                                anchors.rightMargin: 6
+                                anchors.bottom: parent.bottom
+                                anchors.bottomMargin: 6
+                                text: noteRow.modelData.preview
+                                color: root.theme.secondary
+                                font.pixelSize: 11
+                                elide: Text.ElideRight
+                            }
+
+                            Text {
+                                id: noteModTime
+                                anchors.right: parent.right
+                                anchors.rightMargin: 10
+                                anchors.bottom: parent.bottom
+                                anchors.bottomMargin: 6
+                                text: noteRow.modelData.modified
+                                color: root.theme.subtle
+                                font.pixelSize: 10
                             }
                         }
                     }
                 }
 
-                Text {
+                Item {
                     visible: noteRows.count === 0 && openRows.count === 0
-                    text: Notes.filterText !== "" ? "No matching notes or files" : "No notes yet"
-                    color: root.theme.secondary
-                    font.pixelSize: 12
-                    horizontalAlignment: Text.AlignHCenter
-                    Layout.fillWidth: true
-                    Layout.topMargin: 24
+                    width: listColumn.width
+                    height: 48
+
+                    Text {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        y: 24
+                        text: Notes.filterText !== "" ? "No matching notes or files" : "No notes yet"
+                        color: root.theme.secondary
+                        font.pixelSize: 12
+                    }
                 }
             }
         }

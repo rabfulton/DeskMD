@@ -27,6 +27,7 @@ class MarkdownHighlighter : public QSyntaxHighlighter {
     Q_PROPERTY(QString documentDirectory READ documentDirectory WRITE setDocumentDirectory NOTIFY layoutChanged)
     Q_PROPERTY(bool loadRemoteImages READ loadRemoteImages WRITE setLoadRemoteImages NOTIFY layoutChanged)
     Q_PROPERTY(bool rawMode READ rawMode WRITE setRawMode NOTIFY rawModeChanged)
+    Q_PROPERTY(bool darkTheme READ darkTheme WRITE setDarkTheme NOTIFY paletteChanged)
     Q_PROPERTY(QVariantList decorations READ decorations NOTIFY decorationsChanged)
     Q_PROPERTY(QVariantList codeBlocks READ codeBlocks NOTIFY codeBlocksChanged)
     Q_PROPERTY(QVariantList quotes READ quotes NOTIFY quotesChanged)
@@ -79,6 +80,9 @@ public:
 
     bool rawMode() const { return m_rawMode; }
     void setRawMode(bool enabled);
+
+    bool darkTheme() const { return m_darkTheme; }
+    void setDarkTheme(bool dark);
 
     QVariantList decorations() const;
     QVariantList codeBlocks() const;
@@ -166,6 +170,7 @@ private:
     void applyPendingMargins();
     void updateSearchMatches(bool rehighlightNow = true);
     void applySearchHighlights(const QString &text);
+    void scheduleRehighlight();
     void scheduleDecorationsUpdate();
     void flushDecorations();
     void ensureBucketsFresh() const;
@@ -188,6 +193,7 @@ private:
     QString m_documentDirectory;
     bool m_loadRemoteImages = false;
     bool m_rawMode = false;
+    bool m_darkTheme = true;
     QVariantList m_headingColors;
     QString m_searchQuery;
     bool m_searchCaseSensitive = false;
@@ -199,8 +205,13 @@ private:
     mutable DecorationBuckets m_buckets;
     mutable bool m_decorationsDirty = true;
     bool m_decorationsQueued = false;
+    bool m_rehighlightQueued = false;
     QHash<int, PendingMargin> m_pendingMargins;
     QHash<QString, QString> m_refLinks;
     int m_frontMatterEnd = -1;
+    int m_metaDocRevision = -1;
+    QString m_cachedMetricsFamily;
+    int m_cachedMetricsSize = -1;
+    qreal m_cachedDigitWidth = 0.0;
     QTimer m_resizeTimer;
 };

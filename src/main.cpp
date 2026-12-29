@@ -15,16 +15,33 @@
 #include <QWindow>
 
 int main(int argc, char *argv[]) {
+    // Fast-path forwarding to an already-running instance before initializing
+    // QGuiApplication / X11 / Wayland / platform themes when no CLI flags are present.
+    bool hasFlag = false;
+    for (int i = 1; i < argc; ++i) {
+        if (argv[i][0] == '-') {
+            hasFlag = true;
+            break;
+        }
+    }
+    if (!hasFlag) {
+        QStringList fastFiles;
+        fastFiles.reserve(argc - 1);
+        for (int i = 1; i < argc; ++i) {
+            const QFileInfo fi(QString::fromLocal8Bit(argv[i]));
+            fastFiles.append(QDir::cleanPath(fi.absoluteFilePath()));
+        }
+        SingleInstance probe;
+        if (probe.sendToRunningInstance(fastFiles)) {
+            return 0;
+        }
+    }
+
     QGuiApplication app(argc, argv);
     QCoreApplication::setApplicationName(QStringLiteral("DeskMD"));
     QCoreApplication::setApplicationVersion(QStringLiteral(DESKMD_VERSION));
     QCoreApplication::setOrganizationName(QStringLiteral("deskmd"));
     QGuiApplication::setDesktopFileName(QStringLiteral("deskmd"));
-    app.setWindowIcon(QIcon(QStringLiteral(":/assets/deskmd.svg")));
-
-    if (qEnvironmentVariableIsEmpty("QT_QUICK_CONTROLS_STYLE")) {
-        QQuickStyle::setStyle(QStringLiteral("Fusion"));
-    }
 
     QCommandLineParser parser;
     parser.setApplicationDescription(QStringLiteral("DeskMD — Lightweight live Markdown editor"));
@@ -42,11 +59,17 @@ int main(int argc, char *argv[]) {
     }
 
     SingleInstance singleInstance;
-    if (!parser.isSet(newWindowOpt) && singleInstance.sendToRunningInstance(initialFiles)) {
-        return 0;
-    }
     if (!parser.isSet(newWindowOpt)) {
+        if (hasFlag && singleInstance.sendToRunningInstance(initialFiles)) {
+            return 0;
+        }
         singleInstance.listen();
+    }
+
+    app.setWindowIcon(QIcon(QStringLiteral(":/assets/deskmd.svg")));
+
+    if (qEnvironmentVariableIsEmpty("QT_QUICK_CONTROLS_STYLE")) {
+        QQuickStyle::setStyle(QStringLiteral("Fusion"));
     }
 
     AppSettings settings;
@@ -59,6 +82,7 @@ int main(int argc, char *argv[]) {
     });
 
     qmlRegisterType<MarkdownHighlighter>("DeskMD", 1, 0, "MarkdownHighlighter");
+    Q_INIT_RESOURCE(qmlcache_deskmd_qml);
 
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty(QStringLiteral("Settings"), &settings);

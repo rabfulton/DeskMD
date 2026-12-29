@@ -62,12 +62,12 @@ bool isAsciiPunctuation(QChar ch) {
     return (c >= '!' && c <= '/') || (c >= ':' && c <= '@') || (c >= '[' && c <= '`') || (c >= '{' && c <= '~');
 }
 
-QColor alertAccentColor(const QString &alertKind, const QColor &fallbackAccent) {
-    if (alertKind == QLatin1String("tip")) return QColor(QStringLiteral("#3fb950"));
-    if (alertKind == QLatin1String("important")) return QColor(QStringLiteral("#a371f7"));
-    if (alertKind == QLatin1String("warning")) return QColor(QStringLiteral("#d29922"));
-    if (alertKind == QLatin1String("caution")) return QColor(QStringLiteral("#f85149"));
-    return fallbackAccent.isValid() ? fallbackAccent : QColor(QStringLiteral("#58a6ff"));
+QColor alertAccentColor(const QString &alertKind, const QColor &fallbackAccent, bool darkTheme) {
+    if (alertKind == QLatin1String("tip")) return QColor(darkTheme ? QStringLiteral("#3fb950") : QStringLiteral("#1a7f37"));
+    if (alertKind == QLatin1String("important")) return QColor(darkTheme ? QStringLiteral("#a371f7") : QStringLiteral("#8250df"));
+    if (alertKind == QLatin1String("warning")) return QColor(darkTheme ? QStringLiteral("#d29922") : QStringLiteral("#9a6700"));
+    if (alertKind == QLatin1String("caution")) return QColor(darkTheme ? QStringLiteral("#f85149") : QStringLiteral("#cf222e"));
+    return fallbackAccent.isValid() ? fallbackAccent : QColor(darkTheme ? QStringLiteral("#58a6ff") : QStringLiteral("#0969da"));
 }
 
 const BlockData *data(const QTextBlock &block) {
@@ -261,7 +261,7 @@ int leadingIndentLevel(const QString &leadingWhitespace) {
     return spaces / 2;
 }
 
-QString formatCellRichText(const QString &raw, const QColor &accent, const QColor &codeBg) {
+QString formatCellRichText(const QString &raw, const QColor &accent, const QColor &codeBg, const QColor &inlineCodeColor, const QColor &boldColor) {
     QString escaped = raw.toHtmlEscaped();
     static const QRegularExpression boldItalicRe(QStringLiteral(R"(\*\*\*([^*]+)\*\*\*)"));
     static const QRegularExpression boldRe(QStringLiteral(R"(\*\*([^*]+)\*\*)"));
@@ -270,10 +270,18 @@ QString formatCellRichText(const QString &raw, const QColor &accent, const QColo
     static const QRegularExpression codeRe(QStringLiteral(R"(`([^`]+)`)"));
     static const QRegularExpression linkRe(QStringLiteral(R"(\[([^\]]+)\]\(([^)]+)\))"));
 
-    escaped.replace(codeRe, QStringLiteral("<span style=\"font-family:monospace;background-color:%1;\">&nbsp;\\1&nbsp;</span>").arg(codeBg.name()));
+    const QString codeStyle = inlineCodeColor.isValid()
+        ? QStringLiteral("font-family:monospace;background-color:%1;color:%2;").arg(codeBg.name(), inlineCodeColor.name())
+        : QStringLiteral("font-family:monospace;background-color:%1;").arg(codeBg.name());
+    escaped.replace(codeRe, QStringLiteral("<span style=\"%1\">&nbsp;\\1&nbsp;</span>").arg(codeStyle));
     escaped.replace(linkRe, QStringLiteral("<a href=\"\\2\" style=\"color:%1;\">\\1</a>").arg(accent.name()));
-    escaped.replace(boldItalicRe, QStringLiteral("<b><i>\\1</i></b>"));
-    escaped.replace(boldRe, QStringLiteral("<b>\\1</b>"));
+    if (boldColor.isValid()) {
+        escaped.replace(boldItalicRe, QStringLiteral("<b style=\"color:%1;\"><i>\\1</i></b>").arg(boldColor.name()));
+        escaped.replace(boldRe, QStringLiteral("<b style=\"color:%1;\">\\1</b>").arg(boldColor.name()));
+    } else {
+        escaped.replace(boldItalicRe, QStringLiteral("<b><i>\\1</i></b>"));
+        escaped.replace(boldRe, QStringLiteral("<b>\\1</b>"));
+    }
     escaped.replace(italicRe, QStringLiteral("<i>\\1</i>"));
     escaped.replace(strikeRe, QStringLiteral("<s>\\1</s>"));
     return escaped;
@@ -311,11 +319,13 @@ void MarkdownHighlighter::setTextDocument(QQuickTextDocument *document) {
         disconnect(m_quickDocument->textDocument(), &QTextDocument::contentsChanged, this, nullptr);
     }
     m_quickDocument = document;
+    m_metaDocRevision = -1;
     QTextDocument *textDoc = document ? document->textDocument() : nullptr;
     setDocument(textDoc);
     if (textDoc) {
-        connect(textDoc, &QTextDocument::contentsChanged, this, [this] {
+        connect(textDoc, &QTextDocument::contentsChanged, this, [this, textDoc] {
             if (!m_searchQuery.isEmpty()) updateSearchMatches(false);
+            if (m_metaDocRevision == textDoc->revision()) return;
             const auto oldRefs = m_refLinks;
             const int oldFm = m_frontMatterEnd;
             refreshDocumentMeta();
@@ -333,7 +343,11 @@ void MarkdownHighlighter::refreshDocumentMeta() {
     m_frontMatterEnd = -1;
     m_refLinks.clear();
     QTextDocument *doc = document();
-    if (!doc) return;
+    if (!doc) {
+        m_metaDocRevision = -1;
+        return;
+    }
+    m_metaDocRevision = doc->revision();
 
     // 1. Detect YAML front matter (--- on block 0, closed by --- or ...).
     const auto b0 = doc->firstBlock();
@@ -394,52 +408,61 @@ void MarkdownHighlighter::copyCodeBlock(int startPos, int endPos) const {
     QGuiApplication::clipboard()->setText(full.mid(lo, hi - lo));
 }
 
+void MarkdownHighlighter::scheduleRehighlight() {
+    if (!document() || document()->characterCount() <= 1 || m_rehighlightQueued) return;
+    m_rehighlightQueued = true;
+    QMetaObject::invokeMethod(this, [this] {
+        m_rehighlightQueued = false;
+        if (document() && document()->characterCount() > 1) rehighlight();
+    }, Qt::QueuedConnection);
+}
+
 void MarkdownHighlighter::setAccent(const QColor &color) {
     if (color == m_accent) return;
     m_accent = color;
-    if (document() && document()->characterCount() > 1) rehighlight();
+    scheduleRehighlight();
     emit paletteChanged();
 }
 
 void MarkdownHighlighter::setBoldColor(const QColor &color) {
     if (color == m_boldColor) return;
     m_boldColor = color;
-    if (document() && document()->characterCount() > 1) rehighlight();
+    scheduleRehighlight();
     emit paletteChanged();
 }
 
 void MarkdownHighlighter::setMuted(const QColor &color) {
     if (color == m_muted) return;
     m_muted = color;
-    if (document() && document()->characterCount() > 1) rehighlight();
+    scheduleRehighlight();
     emit paletteChanged();
 }
 
 void MarkdownHighlighter::setCodeBackground(const QColor &color) {
     if (color == m_codeBackground) return;
     m_codeBackground = color;
-    if (document() && document()->characterCount() > 1) rehighlight();
+    scheduleRehighlight();
     emit paletteChanged();
 }
 
 void MarkdownHighlighter::setInlineCodeColor(const QColor &color) {
     if (color == m_inlineCodeColor) return;
     m_inlineCodeColor = color;
-    if (document() && document()->characterCount() > 1) rehighlight();
+    scheduleRehighlight();
     emit paletteChanged();
 }
 
 void MarkdownHighlighter::setSearchHighlight(const QColor &color) {
     if (color == m_searchHighlight) return;
     m_searchHighlight = color;
-    if (!m_searchQuery.isEmpty()) rehighlight();
+    if (!m_searchQuery.isEmpty()) scheduleRehighlight();
     emit paletteChanged();
 }
 
 void MarkdownHighlighter::setActiveSearchHighlight(const QColor &color) {
     if (color == m_activeSearchHighlight) return;
     m_activeSearchHighlight = color;
-    if (!m_searchQuery.isEmpty()) rehighlight();
+    if (!m_searchQuery.isEmpty()) scheduleRehighlight();
     emit paletteChanged();
 }
 
@@ -453,7 +476,14 @@ void MarkdownHighlighter::setFontSize(int size) {
 void MarkdownHighlighter::setHeadingColors(const QVariantList &colors) {
     if (colors == m_headingColors) return;
     m_headingColors = colors;
-    if (document() && document()->characterCount() > 1) rehighlight();
+    scheduleRehighlight();
+    emit paletteChanged();
+}
+
+void MarkdownHighlighter::setDarkTheme(bool dark) {
+    if (dark == m_darkTheme) return;
+    m_darkTheme = dark;
+    scheduleRehighlight();
     emit paletteChanged();
 }
 
@@ -1482,7 +1512,7 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
         scheduleDecorationsUpdate();
         return;
     }
-    if (currentBlock().blockNumber() == 0) {
+    if (currentBlock().blockNumber() == 0 && (!document() || m_metaDocRevision != document()->revision())) {
         refreshDocumentMeta();
     }
     const auto cursorBlock = document()->findBlock(m_cursorPosition);
@@ -1686,7 +1716,7 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
                     cellMap.insert(QStringLiteral("missing"), !resolved.valid && !resolved.blocked && !resolved.loading);
                 } else {
                     cellMap.insert(QStringLiteral("kind"), QStringLiteral("text"));
-                    cellMap.insert(QStringLiteral("html"), formatCellRichText(raw, m_accent, m_codeBackground));
+                    cellMap.insert(QStringLiteral("html"), formatCellRichText(raw, m_accent, m_codeBackground, m_inlineCodeColor, m_boldColor));
                     cellMap.insert(QStringLiteral("plain"), raw);
                     const int charsPerLine = qMax(10, (colWidth - cellPadX) / qMax(6, int(m_fontSize * 0.55)));
                     const int lines = qMax(1, int(std::ceil(double(raw.size()) / double(charsPerLine))));
@@ -1788,6 +1818,23 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
     auto measurePrefix = [&](const QString &prefix) -> qreal {
         QFont f = document() ? document()->defaultFont() : QFont();
         f.setPixelSize(m_fontSize);
+        if (m_cachedMetricsSize != m_fontSize || m_cachedMetricsFamily != f.family()) {
+            m_cachedMetricsSize = m_fontSize;
+            m_cachedMetricsFamily = f.family();
+            m_cachedDigitWidth = QFontMetricsF(f).horizontalAdvance(QStringLiteral("0"));
+        }
+        if (prefix.size() == 3 && prefix.at(1) == QLatin1Char('.') && prefix.at(2) == QLatin1Char(' ') && prefix.at(0).isDigit()) {
+            // Fast path for single-digit ordered lists ("1. " .. "9. ")
+            static qreal cachedSingleDigitPrefix = -1.0;
+            static int cachedSingleSize = -1;
+            static QString cachedSingleFamily;
+            if (cachedSingleSize != m_fontSize || cachedSingleFamily != m_cachedMetricsFamily) {
+                cachedSingleSize = m_fontSize;
+                cachedSingleFamily = m_cachedMetricsFamily;
+                cachedSingleDigitPrefix = QFontMetricsF(f).horizontalAdvance(QStringLiteral("1. "));
+            }
+            return cachedSingleDigitPrefix;
+        }
         return QFontMetricsF(f).horizontalAdvance(prefix);
     };
 
@@ -1822,7 +1869,7 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
             const auto am = alertRe.match(body.trimmed());
             if (am.hasMatch() && (!prevData || prevData->quoteDepth == 0)) {
                 info->alertKind = am.captured(1).toLower();
-                const QColor alertCol = alertAccentColor(info->alertKind, m_accent);
+                const QColor alertCol = alertAccentColor(info->alertKind, m_accent, m_darkTheme);
                 QTextCharFormat hdr;
                 hdr.setForeground(alertCol);
                 hdr.setFontWeight(QFont::Bold);

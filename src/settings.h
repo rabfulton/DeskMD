@@ -17,6 +17,8 @@ class AppSettings : public QObject {
     Q_PROPERTY(int sidebarWidth READ sidebarWidth WRITE setSidebarWidth NOTIFY changed)
     Q_PROPERTY(bool showToolbar READ showToolbar WRITE setShowToolbar NOTIFY changed)
     Q_PROPERTY(bool confirmDelete READ confirmDelete WRITE setConfirmDelete NOTIFY changed)
+    Q_PROPERTY(int initialWindowWidth READ initialWindowWidth CONSTANT)
+    Q_PROPERTY(int initialWindowHeight READ initialWindowHeight CONSTANT)
 public:
     explicit AppSettings(QObject *parent = nullptr);
 
@@ -41,6 +43,9 @@ public:
 
     int sidebarWidth() const { return m_sidebarWidth; }
     void setSidebarWidth(int width);
+
+    int initialWindowWidth() const { return m_windowSize.width(); }
+    int initialWindowHeight() const { return m_windowSize.height(); }
 
     Q_INVOKABLE void restoreWindow(QWindow *window);
     Q_INVOKABLE void saveWindow(QWindow *window);

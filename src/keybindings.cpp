@@ -37,10 +37,6 @@ const QVariantMap defaults{
 Keybindings::Keybindings(const QString &path, QObject *parent) : QObject(parent),
     m_path(path.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation)
         + QStringLiteral("/deskmd/shortcuts.ini") : path) {
-    for (auto i = defaults.begin(); i != defaults.end(); ++i) {
-        m_shortcuts[i.key()] = i.value();
-        m_sequences[i.key()] = QKeySequence::fromString(i.value().toString(), QKeySequence::PortableText);
-    }
     if (!QFile::exists(m_path) && QDir().mkpath(QFileInfo(m_path).absolutePath())) {
         QSettings settings(m_path, QSettings::IniFormat);
         settings.beginGroup(QStringLiteral("shortcuts"));
@@ -53,6 +49,12 @@ Keybindings::Keybindings(const QString &path, QObject *parent) : QObject(parent)
     connect(&m_watcher, &QFileSystemWatcher::fileChanged, this, [this] { m_reload.start(); });
     connect(&m_watcher, &QFileSystemWatcher::directoryChanged, this, [this] { m_reload.start(); });
     reload();
+    if (m_shortcuts.isEmpty()) {
+        for (auto i = defaults.begin(); i != defaults.end(); ++i) {
+            m_shortcuts[i.key()] = i.value();
+            m_sequences[i.key()] = QKeySequence::fromString(i.value().toString(), QKeySequence::PortableText);
+        }
+    }
 }
 
 void Keybindings::reload() {
