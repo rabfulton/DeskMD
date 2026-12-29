@@ -21,6 +21,7 @@ struct Span { int start; int length; };
 struct ImageMeta {
     QString url;
     QString localPath;
+    QString version;
     QString alt;
     QString href;
     int displayWidth = 0;
@@ -318,6 +319,10 @@ MarkdownHighlighter::MarkdownHighlighter(QObject *parent) : QSyntaxHighlighter(p
         rehighlight();
         scheduleDecorationsUpdate();
     });
+    connect(&m_images, &ImageHelper::localImageChanged, this, [this] {
+        scheduleRehighlight();
+        scheduleDecorationsUpdate();
+    });
     connect(&m_mermaid, &MermaidHelper::diagramReady, this, [this](const QString &) {
         scheduleRehighlight();
         scheduleDecorationsUpdate();
@@ -566,6 +571,7 @@ void MarkdownHighlighter::setDocumentDirectory(const QString &directory) {
     if (directory == m_documentDirectory) return;
     m_documentDirectory = directory;
     m_images.cancelRemoteFetches();
+    m_images.clearWatchedLocalImages();
     m_mermaid.cancelPending();
     emit layoutChanged();
     if (document() && document()->characterCount() > 1) {
@@ -577,6 +583,7 @@ void MarkdownHighlighter::setDocumentDirectoryQuiet(const QString &directory) {
     if (directory == m_documentDirectory) return;
     m_documentDirectory = directory;
     m_images.cancelRemoteFetches();
+    m_images.clearWatchedLocalImages();
     m_mermaid.cancelPending();
     emit layoutChanged();
 }
@@ -1098,6 +1105,7 @@ MarkdownHighlighter::DecorationBuckets MarkdownHighlighter::computeBuckets() con
             } else if (kind == QLatin1String("image")) {
                 map.insert(QStringLiteral("url"), info->image.url);
                 map.insert(QStringLiteral("localPath"), info->image.localPath);
+                map.insert(QStringLiteral("version"), info->image.version);
                 map.insert(QStringLiteral("alt"), info->image.alt);
                 map.insert(QStringLiteral("href"), info->image.href);
                 map.insert(QStringLiteral("displayWidth"), info->image.displayWidth);
@@ -1907,6 +1915,7 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
                     cellMap.insert(QStringLiteral("alt"), alt);
                     cellMap.insert(QStringLiteral("href"), href);
                     cellMap.insert(QStringLiteral("url"), resolved.url);
+                    cellMap.insert(QStringLiteral("version"), resolved.version);
                     cellMap.insert(QStringLiteral("displayWidth"), dispW);
                     cellMap.insert(QStringLiteral("displayHeight"), dispH);
                     cellMap.insert(QStringLiteral("blocked"), resolved.blocked);
@@ -1967,6 +1976,7 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
                 info->image.href = href;
                 info->image.url = resolved.url;
                 info->image.localPath = resolved.localPath;
+                info->image.version = resolved.version;
                 info->image.blocked = resolved.blocked;
                 info->image.loading = resolved.loading;
                 info->image.missing = !resolved.valid && !resolved.blocked && !resolved.loading;

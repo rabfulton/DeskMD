@@ -1720,6 +1720,75 @@ private slots:
         QVERIFY2(blockH >= dispH + 4 && blockH <= dispH + 20,
             qPrintable(QStringLiteral("Image block height %1px did not match displayHeight %2px (+8px)").arg(blockH).arg(dispH)));
     }
+
+    void externalImageEditsReloadLiveWithoutStaleCache() {
+        QTemporaryDir dir;
+        const QString md = dir.filePath("repo/README.md");
+        const QString imgPath = dir.filePath("repo/shots/pic.png");
+        auto writeColoredPng = [](const QString &path, QColor col) {
+            QVERIFY(QDir().mkpath(QFileInfo(path).absolutePath()));
+            QImage img(180, 90, QImage::Format_ARGB32);
+            img.fill(col);
+            QVERIFY(img.save(path, "PNG"));
+        };
+        writeColoredPng(imgPath, QColor("#ff0000"));
+        write(md, "# Gallery\n\n![Pic](shots/pic.png)\n\nEnd\n");
+
+        AppSettings settings;
+        settings.setNotesDirectory(dir.filePath("Notes"));
+        NoteStore notes;
+        QVERIFY(notes.initialize(settings.notesDirectory(), {md}));
+        Keybindings keys(dir.filePath("shortcuts.ini"));
+
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("Settings", &settings);
+        engine.rootContext()->setContextProperty("Notes", &notes);
+        engine.rootContext()->setContextProperty("Keybindings", &keys);
+        engine.rootContext()->setContextProperty("AppVersion", "test");
+        engine.load(QUrl("qrc:/qml/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        auto *editor = window->findChild<QQuickItem *>("noteEditor");
+        QVERIFY(window && editor);
+
+        auto findInlineImage = [editor]() -> QQuickItem * {
+            QQuickItem *found = nullptr;
+            std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+                for (auto *child : item->childItems()) {
+                    if (QString::fromLatin1(child->metaObject()->className()).contains("QQuickImage") && child->isVisible()) {
+                        found = child;
+                        return;
+                    }
+                    walk(child);
+                    if (found) return;
+                }
+            };
+            walk(editor);
+            return found;
+        };
+
+        auto sampleImageCenter = [&]() -> QColor {
+            auto *imgItem = findInlineImage();
+            if (!imgItem || imgItem->width() < 10 || imgItem->height() < 10) return {};
+            const QImage grab = window->grabWindow();
+            const QPoint pt = imgItem->mapToScene(QPointF(imgItem->width() / 2.0, imgItem->height() / 2.0)).toPoint();
+            return grab.rect().contains(pt) ? grab.pixelColor(pt) : QColor();
+        };
+
+        QTRY_COMPARE_WITH_TIMEOUT(sampleImageCenter(), QColor("#ff0000"), 3000);
+
+        // Overwrite the image file on disk (same filename, same dimensions, new color) while the doc stays open.
+        QTest::qWait(50);
+        writeColoredPng(imgPath, QColor("#00ff00"));
+        QTRY_COMPARE_WITH_TIMEOUT(sampleImageCenter(), QColor("#00ff00"), 3000);
+
+        // Also verify an external edit to the Markdown document + image update refreshes cleanly.
+        QTest::qWait(50);
+        writeColoredPng(imgPath, QColor("#0000ff"));
+        write(md, "# Gallery Updated\n\n![Pic](shots/pic.png)\n\nEnd\n");
+        QTRY_COMPARE_WITH_TIMEOUT(sampleImageCenter(), QColor("#0000ff"), 3000);
+    }
 };
 
 QTEST_MAIN(BackendTest)

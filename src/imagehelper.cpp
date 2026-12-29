@@ -16,7 +16,11 @@ constexpr int kMaxRemoteCacheEntries = 128;
 constexpr int kRemoteTimeoutMs = 10000;
 }
 
-ImageHelper::ImageHelper(QObject *parent) : QObject(parent) {}
+ImageHelper::ImageHelper(QObject *parent) : QObject(parent) {
+    m_localChangeTimer.setSingleShot(true);
+    m_localChangeTimer.setInterval(150);
+    connect(&m_localChangeTimer, &QTimer::timeout, this, &ImageHelper::onWatchedPathChanged);
+}
 
 ImageHelper::~ImageHelper() {
     cancelRemoteFetches();
@@ -68,11 +72,12 @@ QSize ImageHelper::readImageSizeUncached(const QString &localPath) {
     return sz;
 }
 
-QSize ImageHelper::readImageSizeCached(const QString &localPath) {
+QSize ImageHelper::readImageSizeCached(const QString &localPath, QString *outVersion) {
     const QFileInfo fi(localPath);
     if (!fi.exists()) return {};
     const qint64 mtime = fi.lastModified().toMSecsSinceEpoch();
     const qint64 fsize = fi.size();
+    if (outVersion) *outVersion = QStringLiteral("%1_%2").arg(mtime).arg(fsize);
     const auto it = m_localSizeCache.constFind(localPath);
     if (it != m_localSizeCache.constEnd() && it->mtimeMs == mtime && it->fileSize == fsize) {
         return it->size;
@@ -80,6 +85,59 @@ QSize ImageHelper::readImageSizeCached(const QString &localPath) {
     const QSize sz = readImageSizeUncached(localPath);
     m_localSizeCache.insert(localPath, LocalSizeEntry{mtime, fsize, sz});
     return sz;
+}
+
+void ImageHelper::clearWatchedLocalImages() {
+    m_localChangeTimer.stop();
+    m_watchedImages.clear();
+    if (m_watcher) {
+        const QStringList all = m_watcher->files() + m_watcher->directories();
+        if (!all.isEmpty()) m_watcher->removePaths(all);
+    }
+}
+
+void ImageHelper::watchLocalPath(const QString &localPath) {
+    if (localPath.isEmpty()) return;
+    if (!m_watcher) {
+        m_watcher = std::make_unique<QFileSystemWatcher>();
+        connect(m_watcher.get(), &QFileSystemWatcher::fileChanged, this, [this] { m_localChangeTimer.start(); });
+        connect(m_watcher.get(), &QFileSystemWatcher::directoryChanged, this, [this] { m_localChangeTimer.start(); });
+    }
+    m_watchedImages.insert(localPath);
+    if (QFileInfo::exists(localPath) && !m_watcher->files().contains(localPath)) {
+        m_watcher->addPath(localPath);
+    }
+    const QString parentDir = QFileInfo(localPath).absolutePath();
+    if (QFileInfo::exists(parentDir) && !m_watcher->directories().contains(parentDir)) {
+        m_watcher->addPath(parentDir);
+    }
+}
+
+void ImageHelper::onWatchedPathChanged() {
+    bool anyChanged = false;
+    for (const QString &path : std::as_const(m_watchedImages)) {
+        const QFileInfo fi(path);
+        const auto it = m_localSizeCache.constFind(path);
+        if (!fi.exists()) {
+            if (it != m_localSizeCache.constEnd()) {
+                m_localSizeCache.remove(path);
+                anyChanged = true;
+            }
+            continue;
+        }
+        // Re-attach watch if the file was atomically replaced (new inode).
+        if (m_watcher && !m_watcher->files().contains(path)) {
+            m_watcher->addPath(path);
+        }
+        const qint64 mtime = fi.lastModified().toMSecsSinceEpoch();
+        const qint64 fsize = fi.size();
+        if (it == m_localSizeCache.constEnd() || it->mtimeMs != mtime || it->fileSize != fsize) {
+            anyChanged = true;
+        }
+    }
+    if (anyChanged) {
+        emit localImageChanged();
+    }
 }
 
 void ImageHelper::cancelRemoteFetches() {
@@ -173,11 +231,13 @@ ImageHelper::ResolvedImage ImageHelper::resolve(const QString &src, const QStrin
         }
         if (m_remoteCache.contains(src)) {
             const QString cached = m_remoteCache.value(src);
-            const QSize sz = readImageSizeCached(cached);
+            QString version;
+            const QSize sz = readImageSizeCached(cached, &version);
             if (sz.isValid() && !sz.isEmpty()) {
                 result.valid = true;
                 result.localPath = cached;
                 result.url = QUrl::fromLocalFile(cached).toString();
+                result.version = version;
                 result.naturalSize = sz;
                 return result;
             }
@@ -192,12 +252,15 @@ ImageHelper::ResolvedImage ImageHelper::resolve(const QString &src, const QStrin
 
     const QString localPath = resolveLocalPath(src, documentDir);
     if (localPath.isEmpty()) return result;
-    const QSize sz = readImageSizeCached(localPath);
+    watchLocalPath(localPath);
+    QString version;
+    const QSize sz = readImageSizeCached(localPath, &version);
     if (!sz.isValid() || sz.isEmpty()) return result;
 
     result.valid = true;
     result.localPath = localPath;
     result.url = QUrl::fromLocalFile(localPath).toString();
+    result.version = version;
     result.naturalSize = sz;
     return result;
 }

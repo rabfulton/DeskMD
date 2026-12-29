@@ -687,6 +687,7 @@ Rectangle {
                                         && !imageFrame.modelData.missing
                                         && imageFrame.modelData.url !== ""
                                     source: visible ? imageFrame.modelData.url : ""
+                                    cache: false
                                     fillMode: Image.PreserveAspectFit
                                     asynchronous: true
                                     autoTransform: true
@@ -787,6 +788,7 @@ Rectangle {
                                     anchors.left: imgCellRoot.cellData.align === "left" ? parent.left : undefined
                                     anchors.right: imgCellRoot.cellData.align === "right" ? parent.right : undefined
                                     source: visible ? imgCellRoot.cellData.url : ""
+                                    cache: false
                                     fillMode: Image.PreserveAspectFit
                                     asynchronous: true
                                     autoTransform: true
