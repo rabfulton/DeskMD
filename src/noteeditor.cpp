@@ -30,6 +30,10 @@ bool isPlainParagraphLine(const QString &line) {
         static const QRegularExpression orderedRe(QStringLiteral(R"(^\d+\.\s+)"));
         if (orderedRe.match(trimmed).hasMatch()) return false;
     }
+    if (first == QLatin1Char('[')) {
+        static const QRegularExpression refDefRe(QStringLiteral(R"(^\[[^\]]+\]:\s*\S+)"));
+        if (refDefRe.match(trimmed).hasMatch()) return false;
+    }
     return true;
 }
 
@@ -59,10 +63,29 @@ QString NoteEditor::foldSoftBreaks(const QString &raw) {
         pos = nl + 1;
     }
 
+    // Detect valid YAML front matter (--- on line 0 closed by --- or ...).
+    int fmEndLine = -1;
+    if (!lines.isEmpty()) {
+        const QString l0 = raw.mid(lines[0].start, lines[0].end - lines[0].start).trimmed();
+        if (l0 == QLatin1String("---")) {
+            for (int i = 1; i < lines.size(); ++i) {
+                const QString li = raw.mid(lines[i].start, lines[i].end - lines[i].start).trimmed();
+                if (li == QLatin1String("---") || li == QLatin1String("...")) {
+                    fmEndLine = i;
+                    break;
+                }
+            }
+        }
+    }
+
     int fenceType = 0;
     int fenceLen = 0;
     QList<bool> inCode(lines.size(), false);
     for (int i = 0; i < lines.size(); ++i) {
+        if (i <= fmEndLine) {
+            inCode[i] = true;
+            continue;
+        }
         const QString line = raw.mid(lines[i].start, lines[i].end - lines[i].start);
         const auto m = fenceRe.match(line);
         if (fenceType == 0) {

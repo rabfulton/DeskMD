@@ -360,6 +360,68 @@ Rectangle {
 
                         // Typed lightweight Repeaters so bullets/rules/code blocks only allocate 1 item each!
                         Repeater {
+                            model: renderer.quotes
+                            delegate: Rectangle {
+                                id: quoteBox
+                                required property var modelData
+                                readonly property rect loc: {
+                                    editor.contentHeight; editor.width; Settings.fontSize
+                                    return editor.positionToRectangle(Math.min(editor.length, modelData.position))
+                                }
+                                readonly property rect endLoc: {
+                                    editor.contentHeight; editor.width; Settings.fontSize
+                                    return editor.positionToRectangle(Math.min(editor.length, modelData.endPosition))
+                                }
+                                readonly property color barColor: {
+                                    const k = modelData.alertKind || ""
+                                    if (k === "tip") return "#3fb950"
+                                    if (k === "important") return "#a371f7"
+                                    if (k === "warning") return "#d29922"
+                                    if (k === "caution") return "#f85149"
+                                    if (k === "note") return root.theme.accent
+                                    return Qt.rgba(root.theme.accent.r, root.theme.accent.g, root.theme.accent.b, 0.55)
+                                }
+                                z: -1
+                                x: editor.leftPadding
+                                y: loc.y - 2
+                                width: Math.max(40, editor.width - x - editor.rightPadding)
+                                height: Math.max(loc.height, endLoc.y + endLoc.height - loc.y) + 4
+                                radius: root.theme.radius
+                                color: modelData.frontMatter
+                                    ? Qt.rgba(root.theme.surfaceBg.r, root.theme.surfaceBg.g, root.theme.surfaceBg.b, 0.55)
+                                    : (modelData.alertKind || "") !== ""
+                                    ? Qt.rgba(barColor.r, barColor.g, barColor.b, root.theme.isDark ? 0.12 : 0.08)
+                                    : "transparent"
+                                border.width: modelData.frontMatter ? 1 : 0
+                                border.color: root.theme.border
+
+                                Rectangle {
+                                    visible: !quoteBox.modelData.frontMatter
+                                    width: 3
+                                    radius: 1.5
+                                    anchors.left: parent.left
+                                    anchors.top: parent.top
+                                    anchors.bottom: parent.bottom
+                                    anchors.topMargin: 2
+                                    anchors.bottomMargin: 2
+                                    color: quoteBox.barColor
+                                }
+
+                                Text {
+                                    visible: quoteBox.modelData.frontMatter || false
+                                    anchors.top: parent.top
+                                    anchors.right: parent.right
+                                    anchors.topMargin: 4
+                                    anchors.rightMargin: 8
+                                    text: "YAML"
+                                    color: root.theme.subtle
+                                    font.family: "monospace"
+                                    font.pixelSize: 10
+                                }
+                            }
+                        }
+
+                        Repeater {
                             model: renderer.codeBlocks
                             delegate: Rectangle {
                                 required property var modelData
@@ -373,13 +435,75 @@ Rectangle {
                                 }
                                 z: -1
                                 x: editor.leftPadding
-                                y: loc.y
+                                y: loc.y - 3
                                 width: Math.max(40, editor.width - x - editor.rightPadding)
-                                height: Math.max(loc.height, endLoc.y + endLoc.height - loc.y)
+                                height: Math.max(loc.height, endLoc.y + endLoc.height - loc.y) + 6
                                 color: root.theme.codeBg
                                 radius: root.theme.radius
                                 border.width: 1
                                 border.color: root.theme.codeBorder
+                            }
+                        }
+
+                        // Compact language badge + Copy button overlay in top-right of each code block
+                        Repeater {
+                            model: renderer.codeBlocks
+                            delegate: Row {
+                                id: codeBadgeRow
+                                required property var modelData
+                                property bool copied: false
+                                readonly property rect loc: {
+                                    editor.contentHeight; editor.width; Settings.fontSize
+                                    return editor.positionToRectangle(Math.min(editor.length, modelData.position))
+                                }
+                                z: 3
+                                spacing: 4
+                                x: Math.max(editor.leftPadding + 4, editor.width - editor.rightPadding - width - 6)
+                                y: loc.y
+
+                                Timer {
+                                    id: copiedReset
+                                    interval: 1200
+                                    onTriggered: codeBadgeRow.copied = false
+                                }
+
+                                Text {
+                                    visible: (codeBadgeRow.modelData.language || "") !== ""
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: codeBadgeRow.modelData.language || ""
+                                    color: root.theme.subtle
+                                    font.family: "monospace"
+                                    font.pixelSize: 10
+                                }
+
+                                Rectangle {
+                                    width: copyLabel.implicitWidth + 10
+                                    height: 18
+                                    radius: 4
+                                    color: copyMouse.containsMouse ? root.theme.hoverBg : "transparent"
+                                    border.width: copyMouse.containsMouse || codeBadgeRow.copied ? 1 : 0
+                                    border.color: codeBadgeRow.copied ? root.theme.accent : root.theme.codeBorder
+
+                                    Text {
+                                        id: copyLabel
+                                        anchors.centerIn: parent
+                                        text: codeBadgeRow.copied ? "Copied ✓" : "Copy"
+                                        color: codeBadgeRow.copied ? root.theme.accent : root.theme.secondary
+                                        font.pixelSize: 10
+                                    }
+
+                                    MouseArea {
+                                        id: copyMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            renderer.copyCodeBlock(codeBadgeRow.modelData.position, codeBadgeRow.modelData.endPosition)
+                                            codeBadgeRow.copied = true
+                                            copiedReset.restart()
+                                        }
+                                    }
+                                }
                             }
                         }
 

@@ -4,3 +4,4 @@ dist/
 *.user
 .cache/
 compile_commands.json
+FUTURE_IDEAS.md

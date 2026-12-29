@@ -879,11 +879,343 @@ static void scan_line_python(const MarkydLanguageHighlight *language,
   }
 }
 
+static const gchar *const cpp_kw_group_a[] = {
+    "break", "case", "catch", "co_await", "co_return", "co_yield", "continue",
+    "default", "do", "else", "for", "goto", "if", "return", "switch", "throw",
+    "try", "while",
+};
+static const gchar *const cpp_kw_group_b[] = {
+    "alignas", "alignof", "auto", "class", "concept", "const", "consteval",
+    "constexpr", "constinit", "decltype", "delete", "enum", "explicit",
+    "export", "extern", "final", "friend", "inline", "mutable", "namespace",
+    "new", "noexcept", "operator", "override", "private", "protected", "public",
+    "requires", "sizeof", "static", "static_assert", "static_cast",
+    "dynamic_cast", "reinterpret_cast", "const_cast", "struct", "template",
+    "this", "thread_local", "typedef", "typename", "union", "using", "virtual",
+    "volatile",
+};
+static const gchar *const cpp_kw_group_c[] = {
+    "bool", "char", "char8_t", "char16_t", "char32_t", "double", "false",
+    "float", "int", "long", "nullptr", "short", "signed", "size_t", "true",
+    "uint8_t", "uint16_t", "uint32_t", "uint64_t", "int32_t", "int64_t",
+    "unsigned", "void", "wchar_t",
+};
+static const MarkydKeywordGroup cpp_groups[] = {
+    {MARKYD_TAG_CODE_KW_A, cpp_kw_group_a, G_N_ELEMENTS(cpp_kw_group_a)},
+    {MARKYD_TAG_CODE_KW_B, cpp_kw_group_b, G_N_ELEMENTS(cpp_kw_group_b)},
+    {MARKYD_TAG_CODE_KW_C, cpp_kw_group_c, G_N_ELEMENTS(cpp_kw_group_c)},
+};
+
+static const gchar *const js_kw_group_a[] = {
+    "await", "break", "case", "catch", "continue", "default", "do", "else",
+    "finally", "for", "if", "return", "switch", "throw", "try", "while",
+    "yield",
+};
+static const gchar *const js_kw_group_b[] = {
+    "as", "async", "class", "component", "const", "constructor", "delete",
+    "enum", "export", "extends", "from", "function", "get", "implements",
+    "import", "in", "instanceof", "interface", "let", "new", "of", "on",
+    "private", "property", "protected", "public", "readonly", "required",
+    "set", "signal", "static", "super", "this", "type", "typeof", "var",
+    "void",
+};
+static const gchar *const js_kw_group_c[] = {
+    "any", "boolean", "false", "int", "null", "number", "real", "string",
+    "true", "undefined", "unknown",
+};
+static const MarkydKeywordGroup js_groups[] = {
+    {MARKYD_TAG_CODE_KW_A, js_kw_group_a, G_N_ELEMENTS(js_kw_group_a)},
+    {MARKYD_TAG_CODE_KW_B, js_kw_group_b, G_N_ELEMENTS(js_kw_group_b)},
+    {MARKYD_TAG_CODE_KW_C, js_kw_group_c, G_N_ELEMENTS(js_kw_group_c)},
+};
+
+static const gchar *const rust_kw_group_a[] = {
+    "async", "await", "break", "continue", "else", "for", "if", "in", "loop",
+    "match", "return", "while",
+};
+static const gchar *const rust_kw_group_b[] = {
+    "as", "const", "crate", "dyn", "enum", "extern", "fn", "impl", "let", "mod",
+    "move", "mut", "pub", "ref", "self", "Self", "static", "struct", "super",
+    "trait", "type", "unsafe", "use", "where",
+};
+static const gchar *const rust_kw_group_c[] = {
+    "bool", "char", "f32", "f64", "false", "i8", "i16", "i32", "i64", "isize",
+    "None", "Option", "Result", "Some", "str", "String", "true", "u8", "u16",
+    "u32", "u64", "usize", "Vec",
+};
+static const MarkydKeywordGroup rust_groups[] = {
+    {MARKYD_TAG_CODE_KW_A, rust_kw_group_a, G_N_ELEMENTS(rust_kw_group_a)},
+    {MARKYD_TAG_CODE_KW_B, rust_kw_group_b, G_N_ELEMENTS(rust_kw_group_b)},
+    {MARKYD_TAG_CODE_KW_C, rust_kw_group_c, G_N_ELEMENTS(rust_kw_group_c)},
+};
+
+static const gchar *const go_kw_group_a[] = {
+    "break", "case", "continue", "default", "defer", "else", "fallthrough",
+    "for", "go", "goto", "if", "range", "return", "select", "switch",
+};
+static const gchar *const go_kw_group_b[] = {
+    "chan", "const", "func", "import", "interface", "map", "package", "struct",
+    "type", "var",
+};
+static const gchar *const go_kw_group_c[] = {
+    "any", "bool", "byte", "error", "false", "float32", "float64", "int",
+    "int32", "int64", "nil", "rune", "string", "true", "uint", "uint32",
+    "uint64",
+};
+static const MarkydKeywordGroup go_groups[] = {
+    {MARKYD_TAG_CODE_KW_A, go_kw_group_a, G_N_ELEMENTS(go_kw_group_a)},
+    {MARKYD_TAG_CODE_KW_B, go_kw_group_b, G_N_ELEMENTS(go_kw_group_b)},
+    {MARKYD_TAG_CODE_KW_C, go_kw_group_c, G_N_ELEMENTS(go_kw_group_c)},
+};
+
+static const gchar *const json_kw_group_c[] = {
+    "false", "null", "true",
+};
+static const MarkydKeywordGroup json_groups[] = {
+    {MARKYD_TAG_CODE_KW_C, json_kw_group_c, G_N_ELEMENTS(json_kw_group_c)},
+};
+
+static const gchar *const sh_kw_group_a[] = {
+    "break", "case", "continue", "do", "done", "elif", "else", "esac", "exit",
+    "fi", "for", "if", "in", "return", "then", "until", "while",
+};
+static const gchar *const sh_kw_group_b[] = {
+    "alias", "cd", "cmake", "curl", "dnf", "echo", "export", "function", "git",
+    "grep", "local", "make", "mkdir", "pacman", "printf", "read", "rm", "sed",
+    "set", "source", "sudo", "unset", "yay",
+};
+static const gchar *const sh_kw_group_c[] = {
+    "apt", "ctest", "false", "true",
+};
+static const MarkydKeywordGroup sh_groups[] = {
+    {MARKYD_TAG_CODE_KW_A, sh_kw_group_a, G_N_ELEMENTS(sh_kw_group_a)},
+    {MARKYD_TAG_CODE_KW_B, sh_kw_group_b, G_N_ELEMENTS(sh_kw_group_b)},
+    {MARKYD_TAG_CODE_KW_C, sh_kw_group_c, G_N_ELEMENTS(sh_kw_group_c)},
+};
+
+static const gchar *const sql_kw_group_a[] = {
+    "AND", "AS", "BY", "CASE", "DELETE", "DISTINCT", "ELSE", "END", "FROM",
+    "GROUP", "HAVING", "IN", "INSERT", "INTO", "IS", "JOIN", "LEFT", "LIMIT",
+    "NOT", "ON", "OR", "ORDER", "OUTER", "RIGHT", "SELECT", "SET", "THEN",
+    "UNION", "UPDATE", "VALUES", "WHEN", "WHERE",
+};
+static const gchar *const sql_kw_group_b[] = {
+    "ALTER", "CREATE", "DATABASE", "DEFAULT", "DROP", "FOREIGN", "INDEX", "KEY",
+    "PRIMARY", "REFERENCES", "TABLE", "UNIQUE", "VIEW",
+};
+static const gchar *const sql_kw_group_c[] = {
+    "BIGINT", "BOOLEAN", "DATE", "FALSE", "FLOAT", "INT", "INTEGER", "NULL",
+    "TEXT", "TIMESTAMP", "TRUE", "VARCHAR",
+};
+static const MarkydKeywordGroup sql_groups[] = {
+    {MARKYD_TAG_CODE_KW_A, sql_kw_group_a, G_N_ELEMENTS(sql_kw_group_a)},
+    {MARKYD_TAG_CODE_KW_B, sql_kw_group_b, G_N_ELEMENTS(sql_kw_group_b)},
+    {MARKYD_TAG_CODE_KW_C, sql_kw_group_c, G_N_ELEMENTS(sql_kw_group_c)},
+};
+
+static const gchar *lookup_keyword_tag_ci(const MarkydLanguageHighlight *language,
+                                          const gchar *token, gsize token_len) {
+  if (!language || !token || token_len == 0) return NULL;
+  for (gsize i = 0; i < language->group_count; i++) {
+    const MarkydKeywordGroup *group = &language->groups[i];
+    for (gsize k = 0; k < group->keyword_count; k++) {
+      const gchar *kw = group->keywords[k];
+      if (strlen(kw) != token_len) continue;
+      gboolean eq = TRUE;
+      for (gsize j = 0; j < token_len; j++) {
+        unsigned char a = (unsigned char)token[j];
+        unsigned char b = (unsigned char)kw[j];
+        if (a >= 'a' && a <= 'z') a = (unsigned char)(a - 'a' + 'A');
+        if (b >= 'a' && b <= 'z') b = (unsigned char)(b - 'a' + 'A');
+        if (a != b) { eq = FALSE; break; }
+      }
+      if (eq) return group->tag_name;
+    }
+  }
+  return NULL;
+}
+
+static void scan_line_shell(const MarkydLanguageHighlight *language,
+                            const gchar *line, MarkydCodeScanState *state,
+                            MarkydCodeTokenCallback on_token,
+                            gpointer user_data) {
+  (void)state;
+  const gchar *p = line;
+  gint char_index = 0;
+  while (*p) {
+    if (*p == '#' && (p == line || p[-1] == ' ' || p[-1] == '\t' || p[-1] == ';')) {
+      break;
+    }
+    if (*p == '"' || *p == '\'') {
+      gint start = char_index;
+      skip_quoted_literal(&p, &char_index, *p);
+      on_token(start, char_index, MARKYD_TAG_CODE_LITERAL, user_data);
+      continue;
+    }
+    if (*p == '$') {
+      gint start = char_index;
+      p++; char_index++;
+      if (*p == '{') {
+        p++; char_index++;
+        while (*p && *p != '}') advance_utf8_char(&p, &char_index);
+        if (*p == '}') { p++; char_index++; }
+      } else {
+        while (*p && is_ascii_identifier_char(*p)) { p++; char_index++; }
+      }
+      if (char_index > start + 1) {
+        on_token(start, char_index, MARKYD_TAG_CODE_LITERAL, user_data);
+      }
+      continue;
+    }
+    gunichar c = g_utf8_get_char(p);
+    const gchar *next = g_utf8_next_char(p);
+    if (is_identifier_start(c)) {
+      const gchar *tok = p;
+      gint start = char_index;
+      p = next; char_index++;
+      while (*p) {
+        gunichar tc = g_utf8_get_char(p);
+        const gchar *tnext = g_utf8_next_char(p);
+        if (!is_identifier_char(tc) && tc != '-') break;
+        p = tnext; char_index++;
+      }
+      const gchar *tag = lookup_keyword_tag(language, tok, (gsize)(p - tok));
+      if (tag) on_token(start, char_index, tag, user_data);
+      continue;
+    }
+    advance_utf8_char(&p, &char_index);
+  }
+}
+
+static void scan_line_config(const MarkydLanguageHighlight *language,
+                             const gchar *line, MarkydCodeScanState *state,
+                             MarkydCodeTokenCallback on_token,
+                             gpointer user_data) {
+  (void)language; (void)state;
+  const gchar *p = line;
+  gint char_index = 0;
+  while (*p == ' ' || *p == '\t') { p++; char_index++; }
+  if (*p == '#' || *p == ';') return;
+  if (*p == '[') {
+    gint start = char_index;
+    while (*p && *p != ']') advance_utf8_char(&p, &char_index);
+    if (*p == ']') { p++; char_index++; }
+    on_token(start, char_index, MARKYD_TAG_CODE_KW_A, user_data);
+    return;
+  }
+  /* Highlight key before ':' or '=' */
+  const gchar *scan = p;
+  gint key_start = char_index;
+  gint key_end = char_index;
+  while (*scan && *scan != ':' && *scan != '=' && *scan != '#' && *scan != '"' && *scan != '\'') {
+    advance_utf8_char(&scan, &key_end);
+  }
+  if ((*scan == ':' || *scan == '=') && key_end > key_start) {
+    on_token(key_start, key_end, MARKYD_TAG_CODE_KW_B, user_data);
+    p = scan + 1;
+    char_index = key_end + 1;
+  }
+  while (*p) {
+    if (*p == '#') break;
+    if (*p == '"' || *p == '\'') {
+      gint start = char_index;
+      skip_quoted_literal(&p, &char_index, *p);
+      on_token(start, char_index, MARKYD_TAG_CODE_LITERAL, user_data);
+      continue;
+    }
+    if (g_ascii_isdigit(*p) && (p == line || !is_ascii_identifier_char(p[-1]))) {
+      gint start = char_index;
+      while (*p && (g_ascii_isdigit(*p) || *p == '.')) { p++; char_index++; }
+      on_token(start, char_index, MARKYD_TAG_CODE_LITERAL, user_data);
+      continue;
+    }
+    if (g_ascii_isalpha(*p)) {
+      const gchar *tok = p;
+      gint start = char_index;
+      while (*p && is_ascii_identifier_char(*p)) { p++; char_index++; }
+      gsize len = (gsize)(p - tok);
+      if ((len == 4 && g_ascii_strcasecmp(tok, "true") == 0) ||
+          (len == 5 && g_ascii_strcasecmp(tok, "false") == 0) ||
+          (len == 4 && g_ascii_strcasecmp(tok, "null") == 0)) {
+        on_token(start, char_index, MARKYD_TAG_CODE_KW_C, user_data);
+      }
+      continue;
+    }
+    advance_utf8_char(&p, &char_index);
+  }
+}
+
+static void scan_line_sql(const MarkydLanguageHighlight *language,
+                          const gchar *line, MarkydCodeScanState *state,
+                          MarkydCodeTokenCallback on_token,
+                          gpointer user_data) {
+  (void)state;
+  const gchar *p = line;
+  gint char_index = 0;
+  while (*p) {
+    if (p[0] == '-' && p[1] == '-') break;
+    if (*p == '\'' || *p == '"') {
+      gint start = char_index;
+      skip_quoted_literal(&p, &char_index, *p);
+      on_token(start, char_index, MARKYD_TAG_CODE_LITERAL, user_data);
+      continue;
+    }
+    gunichar c = g_utf8_get_char(p);
+    const gchar *next = g_utf8_next_char(p);
+    if (is_identifier_start(c)) {
+      const gchar *tok = p;
+      gint start = char_index;
+      p = next; char_index++;
+      while (*p) {
+        gunichar tc = g_utf8_get_char(p);
+        const gchar *tnext = g_utf8_next_char(p);
+        if (!is_identifier_char(tc)) break;
+        p = tnext; char_index++;
+      }
+      const gchar *tag = lookup_keyword_tag_ci(language, tok, (gsize)(p - tok));
+      if (tag) on_token(start, char_index, tag, user_data);
+      continue;
+    }
+    if (g_ascii_isdigit(*p)) {
+      gint start = char_index;
+      while (*p && (g_ascii_isdigit(*p) || *p == '.')) { p++; char_index++; }
+      on_token(start, char_index, MARKYD_TAG_CODE_LITERAL, user_data);
+      continue;
+    }
+    advance_utf8_char(&p, &char_index);
+  }
+}
+
 static const MarkydLanguageHighlight languages[] = {
     {"c", c_groups, G_N_ELEMENTS(c_groups), scan_line_c},
+    {"h", c_groups, G_N_ELEMENTS(c_groups), scan_line_c},
+    {"cpp", cpp_groups, G_N_ELEMENTS(cpp_groups), scan_line_c},
+    {"c++", cpp_groups, G_N_ELEMENTS(cpp_groups), scan_line_c},
+    {"cc", cpp_groups, G_N_ELEMENTS(cpp_groups), scan_line_c},
+    {"cxx", cpp_groups, G_N_ELEMENTS(cpp_groups), scan_line_c},
+    {"hpp", cpp_groups, G_N_ELEMENTS(cpp_groups), scan_line_c},
     {"java", java_groups, G_N_ELEMENTS(java_groups), scan_line_java},
     {"python", py_groups, G_N_ELEMENTS(py_groups), scan_line_python},
     {"py", py_groups, G_N_ELEMENTS(py_groups), scan_line_python},
+    {"javascript", js_groups, G_N_ELEMENTS(js_groups), scan_line_c},
+    {"js", js_groups, G_N_ELEMENTS(js_groups), scan_line_c},
+    {"typescript", js_groups, G_N_ELEMENTS(js_groups), scan_line_c},
+    {"ts", js_groups, G_N_ELEMENTS(js_groups), scan_line_c},
+    {"qml", js_groups, G_N_ELEMENTS(js_groups), scan_line_c},
+    {"rust", rust_groups, G_N_ELEMENTS(rust_groups), scan_line_c},
+    {"rs", rust_groups, G_N_ELEMENTS(rust_groups), scan_line_c},
+    {"go", go_groups, G_N_ELEMENTS(go_groups), scan_line_c},
+    {"golang", go_groups, G_N_ELEMENTS(go_groups), scan_line_c},
+    {"json", json_groups, G_N_ELEMENTS(json_groups), scan_line_c},
+    {"bash", sh_groups, G_N_ELEMENTS(sh_groups), scan_line_shell},
+    {"sh", sh_groups, G_N_ELEMENTS(sh_groups), scan_line_shell},
+    {"zsh", sh_groups, G_N_ELEMENTS(sh_groups), scan_line_shell},
+    {"shell", sh_groups, G_N_ELEMENTS(sh_groups), scan_line_shell},
+    {"yaml", NULL, 0, scan_line_config},
+    {"yml", NULL, 0, scan_line_config},
+    {"toml", NULL, 0, scan_line_config},
+    {"ini", NULL, 0, scan_line_config},
+    {"sql", sql_groups, G_N_ELEMENTS(sql_groups), scan_line_sql},
 };
 
 const MarkydLanguageHighlight *

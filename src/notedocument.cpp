@@ -59,10 +59,29 @@ QString NoteDocument::directory() const {
 }
 
 QString NoteDocument::title() const {
-    const QString text = m_observedText;
-    const auto lines = text.split(QLatin1Char('\n'));
-    for (const auto &raw : lines) {
-        const QString trimmed = raw.trimmed();
+    const auto lines = m_observedText.split(QLatin1Char('\n'));
+    int startIdx = 0;
+    QString fmTitle;
+    if (!lines.isEmpty() && lines[0].trimmed() == QLatin1String("---")) {
+        for (int i = 1; i < lines.size(); ++i) {
+            const QString t = lines[i].trimmed();
+            if (t == QLatin1String("---") || t == QLatin1String("...")) {
+                startIdx = i + 1;
+                break;
+            }
+            if (fmTitle.isEmpty() && t.startsWith(QLatin1String("title:"), Qt::CaseInsensitive)) {
+                QString v = t.mid(6).trimmed();
+                if ((v.startsWith(QLatin1Char('"')) && v.endsWith(QLatin1Char('"'))) ||
+                    (v.startsWith(QLatin1Char('\'')) && v.endsWith(QLatin1Char('\'')))) {
+                    if (v.size() >= 2) v = v.mid(1, v.size() - 2);
+                }
+                fmTitle = v.trimmed();
+            }
+        }
+    }
+    if (!fmTitle.isEmpty()) return fmTitle.left(80);
+    for (int i = startIdx; i < lines.size(); ++i) {
+        const QString trimmed = lines[i].trimmed();
         if (trimmed.isEmpty()) continue;
         if (trimmed.startsWith(QLatin1String("---")) || trimmed.startsWith(QLatin1String("```"))) continue;
         const QString cleaned = stripMarkdownInline(trimmed);
@@ -74,9 +93,19 @@ QString NoteDocument::title() const {
 
 QString NoteDocument::preview() const {
     const auto lines = m_observedText.split(QLatin1Char('\n'));
+    int startIdx = 0;
+    if (!lines.isEmpty() && lines[0].trimmed() == QLatin1String("---")) {
+        for (int i = 1; i < lines.size(); ++i) {
+            const QString t = lines[i].trimmed();
+            if (t == QLatin1String("---") || t == QLatin1String("...")) {
+                startIdx = i + 1;
+                break;
+            }
+        }
+    }
     bool skippedFirst = false;
-    for (const auto &raw : lines) {
-        const QString trimmed = raw.trimmed();
+    for (int i = startIdx; i < lines.size(); ++i) {
+        const QString trimmed = lines[i].trimmed();
         if (trimmed.isEmpty()) continue;
         if (trimmed.startsWith(QLatin1String("---")) || trimmed.startsWith(QLatin1String("```"))) continue;
         const QString cleaned = stripMarkdownInline(trimmed);

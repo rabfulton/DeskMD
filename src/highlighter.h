@@ -29,6 +29,7 @@ class MarkdownHighlighter : public QSyntaxHighlighter {
     Q_PROPERTY(bool rawMode READ rawMode WRITE setRawMode NOTIFY rawModeChanged)
     Q_PROPERTY(QVariantList decorations READ decorations NOTIFY decorationsChanged)
     Q_PROPERTY(QVariantList codeBlocks READ codeBlocks NOTIFY codeBlocksChanged)
+    Q_PROPERTY(QVariantList quotes READ quotes NOTIFY quotesChanged)
     Q_PROPERTY(QVariantList bullets READ bullets NOTIFY bulletsChanged)
     Q_PROPERTY(QVariantList tasks READ tasks NOTIFY tasksChanged)
     Q_PROPERTY(QVariantList rules READ rules NOTIFY rulesChanged)
@@ -81,6 +82,7 @@ public:
 
     QVariantList decorations() const;
     QVariantList codeBlocks() const;
+    QVariantList quotes() const;
     QVariantList bullets() const;
     QVariantList tasks() const;
     QVariantList rules() const;
@@ -104,6 +106,7 @@ public:
     Q_INVOKABLE int anchorPosition(const QString &fragment) const;
     Q_INVOKABLE bool toggleTask(int position);
     Q_INVOKABLE int taskContentPosition(int position) const;
+    Q_INVOKABLE void copyCodeBlock(int startPos, int endPos) const;
 
     // Formatting helpers (single undo block each).
     Q_INVOKABLE QVariantMap toggleWrap(int start, int end, const QString &marker);
@@ -126,6 +129,7 @@ signals:
     void cursorPositionChanged();
     void decorationsChanged();
     void codeBlocksChanged();
+    void quotesChanged();
     void bulletsChanged();
     void tasksChanged();
     void rulesChanged();
@@ -143,6 +147,7 @@ private:
     struct DecorationBuckets {
         QVariantList all;
         QVariantList codeBlocks;
+        QVariantList quotes;
         QVariantList bullets;
         QVariantList tasks;
         QVariantList rules;
@@ -165,6 +170,8 @@ private:
     void ensureBucketsFresh() const;
     DecorationBuckets computeBuckets() const;
     void rehighlightTableAround(const QTextBlock &block);
+    void refreshDocumentMeta();
+    int frontMatterEndBlock() const { return m_frontMatterEnd; }
 
     QPointer<QQuickTextDocument> m_quickDocument;
     QColor m_accent{QStringLiteral("#3584e4")};
@@ -192,5 +199,7 @@ private:
     mutable bool m_decorationsDirty = true;
     bool m_decorationsQueued = false;
     QHash<int, PendingMargin> m_pendingMargins;
+    QHash<QString, QString> m_refLinks;
+    int m_frontMatterEnd = -1;
     QTimer m_resizeTimer;
 };

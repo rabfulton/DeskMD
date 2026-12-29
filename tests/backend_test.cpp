@@ -946,6 +946,117 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(store.text(), QString("# V3 inplace\n"), 1500);
         QVERIFY(!store.dirty());
     }
+
+    void expandedCodeLanguagesHighlightAndExposeLanguage() {
+        QTextDocument doc;
+        const QString source =
+            "```bash\nif [ -f \"$HOME/test\" ]; then echo \"ok\"; fi\n```\n\n"
+            "```rust\npub fn main() -> bool { true }\n```\n\n"
+            "```sql\nSELECT name FROM notes WHERE id = 1;\n```\n";
+        doc.setPlainText(source);
+        MarkdownHighlighter hl;
+        hl.setDocument(&doc);
+        hl.rehighlight();
+        QCoreApplication::processEvents();
+
+        const auto blocks = hl.codeBlocks();
+        QCOMPARE(blocks.size(), 3);
+        QCOMPARE(blocks[0].toMap()["language"].toString(), QString("bash"));
+        QCOMPARE(blocks[1].toMap()["language"].toString(), QString("rust"));
+        QCOMPARE(blocks[2].toMap()["language"].toString(), QString("sql"));
+
+        QCOMPARE(styleAt(doc, source.indexOf("if [")).fontWeight(), int(QFont::Bold));
+        QCOMPARE(styleAt(doc, source.indexOf("pub fn")).fontWeight(), int(QFont::Bold));
+        QCOMPARE(styleAt(doc, source.indexOf("SELECT")).fontWeight(), int(QFont::Bold));
+    }
+
+    void githubCalloutsAndNestedQuotesRender() {
+        QTextDocument doc;
+        const QString source =
+            "> [!WARNING]\n"
+            "> Careful with **this** setting.\n\n"
+            "> Simple quote\n"
+            "> > Nested quote\n";
+        doc.setPlainText(source);
+        MarkdownHighlighter hl;
+        hl.setDocument(&doc);
+        hl.setCursorPosition(source.size());
+        hl.rehighlight();
+        QCoreApplication::processEvents();
+
+        const auto quotes = hl.quotes();
+        QCOMPARE(quotes.size(), 2);
+        QCOMPARE(quotes[0].toMap()["alertKind"].toString(), QString("warning"));
+        QCOMPARE(quotes[1].toMap()["alertKind"].toString(), QString(""));
+        QVERIFY(visibleText(doc).startsWith("WARNING\nCareful with this setting."));
+        QVERIFY(doc.findBlockByNumber(4).blockFormat().leftMargin() > doc.findBlockByNumber(3).blockFormat().leftMargin());
+    }
+
+    void backslashEscapesPreventFormattingAndHideSlash() {
+        QTextDocument doc;
+        const QString source = R"(\# Not heading and \*not italic\* and \[literal\] and \`not code\`)";
+        doc.setPlainText(source);
+        MarkdownHighlighter hl;
+        hl.setDocument(&doc);
+        hl.rehighlight();
+
+        QCOMPARE(visibleText(doc), QString("# Not heading and *not italic* and [literal] and `not code`"));
+        QVERIFY(!styleAt(doc, source.indexOf("not italic")).fontItalic());
+        QCOMPARE(styleAt(doc, source.indexOf("Not heading")).fontWeight(), int(QFont::Normal));
+    }
+
+    void yamlFrontMatterStyledCleanlyAndSkippedForTitle() {
+        const QString source =
+            "---\n"
+            "title: \"My Spec\"\n"
+            "tags: [qt, markdown]\n"
+            "---\n\n"
+            "Body paragraph line one\n"
+            "line two.\n";
+
+        // Front matter lines are never soft-break folded; body lines still reflow.
+        const QString folded = NoteEditor::foldSoftBreaks(source);
+        QVERIFY(folded.contains("title: \"My Spec\"\ntags: [qt, markdown]\n---"));
+        QVERIFY(folded.contains("Body paragraph line one line two."));
+
+        QTextDocument doc;
+        doc.setPlainText(source);
+        MarkdownHighlighter hl;
+        hl.setDocument(&doc);
+        hl.setCursorPosition(source.size());
+        hl.rehighlight();
+        QCoreApplication::processEvents();
+
+        // Closing --- must NOT become a horizontal rule!
+        QCOMPARE(hl.rules().size(), 0);
+        // Front matter card emitted in quotes bucket.
+        QCOMPARE(hl.quotes().size(), 1);
+        QVERIFY(hl.quotes().first().toMap()["frontMatter"].toBool());
+
+        // Sidebar title picks up YAML title field.
+        QTemporaryDir dir;
+        const QString notePath = dir.filePath("spec.md");
+        write(notePath, source.toUtf8());
+        NoteStore store;
+        QVERIFY(store.initialize(dir.path()));
+        QCOMPARE(store.currentTitle(), QString("My Spec"));
+    }
+
+    void referenceStyleLinksResolveAndRender() {
+        QTextDocument doc;
+        const QString source =
+            "Check [DeskMD][repo] and [Guide][].\n\n"
+            "[repo]: https://github.com/rabfulton/DeskMD\n"
+            "[guide]: docs/guide.md\n";
+        doc.setPlainText(source);
+        MarkdownHighlighter hl;
+        hl.setDocument(&doc);
+        hl.rehighlight();
+
+        QVERIFY(visibleText(doc).startsWith("Check DeskMD and Guide."));
+        QCOMPARE(hl.linkAt(source.indexOf("DeskMD")), QString("https://github.com/rabfulton/DeskMD"));
+        QCOMPARE(hl.linkAt(source.indexOf("Guide")), QString("docs/guide.md"));
+    }
 };
 
 QTEST_MAIN(BackendTest)

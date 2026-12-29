@@ -1,6 +1,8 @@
 #include "highlighter.h"
 
+#include <QClipboard>
 #include <QFontMetricsF>
+#include <QGuiApplication>
 #include <QMetaObject>
 #include <QRegularExpression>
 #include <QTextBlock>
@@ -37,6 +39,9 @@ struct TableRowMeta {
 struct BlockData : QTextBlockUserData {
     bool code = false;
     bool inTable = false;
+    bool inFrontMatter = false;
+    int quoteDepth = 0;
+    QString alertKind;
     QList<Span> hidden;
     QString decoration;
     int decorationOffset = 0;
@@ -51,6 +56,19 @@ struct BlockData : QTextBlockUserData {
     ImageMeta image;
     TableRowMeta tableRow;
 };
+
+bool isAsciiPunctuation(QChar ch) {
+    const ushort c = ch.unicode();
+    return (c >= '!' && c <= '/') || (c >= ':' && c <= '@') || (c >= '[' && c <= '`') || (c >= '{' && c <= '~');
+}
+
+QColor alertAccentColor(const QString &alertKind, const QColor &fallbackAccent) {
+    if (alertKind == QLatin1String("tip")) return QColor(QStringLiteral("#3fb950"));
+    if (alertKind == QLatin1String("important")) return QColor(QStringLiteral("#a371f7"));
+    if (alertKind == QLatin1String("warning")) return QColor(QStringLiteral("#d29922"));
+    if (alertKind == QLatin1String("caution")) return QColor(QStringLiteral("#f85149"));
+    return fallbackAccent.isValid() ? fallbackAccent : QColor(QStringLiteral("#58a6ff"));
+}
 
 const BlockData *data(const QTextBlock &block) {
     return dynamic_cast<const BlockData *>(block.userData());
@@ -247,10 +265,82 @@ void MarkdownHighlighter::setTextDocument(QQuickTextDocument *document) {
     if (textDoc) {
         connect(textDoc, &QTextDocument::contentsChanged, this, [this] {
             if (!m_searchQuery.isEmpty()) updateSearchMatches(false);
+            const auto oldRefs = m_refLinks;
+            const int oldFm = m_frontMatterEnd;
+            refreshDocumentMeta();
+            if (oldRefs != m_refLinks || oldFm != m_frontMatterEnd) {
+                QMetaObject::invokeMethod(this, &QSyntaxHighlighter::rehighlight, Qt::QueuedConnection);
+            }
         });
     }
+    refreshDocumentMeta();
     emit textDocumentChanged();
     if (!m_searchQuery.isEmpty()) updateSearchMatches(true);
+}
+
+void MarkdownHighlighter::refreshDocumentMeta() {
+    m_frontMatterEnd = -1;
+    m_refLinks.clear();
+    QTextDocument *doc = document();
+    if (!doc) return;
+
+    // 1. Detect YAML front matter (--- on block 0, closed by --- or ...).
+    const auto b0 = doc->firstBlock();
+    if (b0.isValid() && b0.text().trimmed() == QLatin1String("---")) {
+        for (auto b = b0.next(); b.isValid(); b = b.next()) {
+            const QString t = b.text().trimmed();
+            if (t == QLatin1String("---") || t == QLatin1String("...")) {
+                m_frontMatterEnd = b.blockNumber();
+                break;
+            }
+        }
+    }
+
+    // 2. Scan reference-style link definitions: [id]: url (ignoring fenced code blocks).
+    static const QRegularExpression fenceRe(QStringLiteral(R"(^\s{0,3}(`{3,}|~{3,})(.*)$)"));
+    static const QRegularExpression refDefRe(QStringLiteral(R"(^\s{0,3}\[([^\]]+)\]:\s*<?(\S+?)>?(?:\s+["'(].*["')])?\s*$)"));
+    int fenceType = 0;
+    int fenceLen = 0;
+    for (auto b = doc->begin(); b.isValid(); b = b.next()) {
+        if (b.blockNumber() <= m_frontMatterEnd) continue;
+        const QString line = b.text();
+        if (fenceType || line.contains(QLatin1Char('`')) || line.contains(QLatin1Char('~'))) {
+            const auto fm = fenceRe.match(line);
+            if (fenceType == 0) {
+                if (fm.hasMatch()) {
+                    fenceType = fm.captured(1).startsWith(QLatin1Char('`')) ? 1 : 2;
+                    fenceLen = fm.capturedLength(1);
+                    continue;
+                }
+            } else {
+                if (fm.hasMatch()) {
+                    const int t = fm.captured(1).startsWith(QLatin1Char('`')) ? 1 : 2;
+                    if (t == fenceType && fm.capturedLength(1) >= fenceLen && fm.captured(2).trimmed().isEmpty()) {
+                        fenceType = 0;
+                        fenceLen = 0;
+                    }
+                }
+                continue;
+            }
+        }
+        if (line.contains(QLatin1String("]:"))) {
+            const auto m = refDefRe.match(line);
+            if (m.hasMatch()) {
+                const QString id = m.captured(1).simplified().toLower();
+                if (!id.isEmpty() && !m_refLinks.contains(id)) {
+                    m_refLinks.insert(id, m.captured(2));
+                }
+            }
+        }
+    }
+}
+
+void MarkdownHighlighter::copyCodeBlock(int startPos, int endPos) const {
+    if (!document() || !QGuiApplication::clipboard()) return;
+    const QString full = document()->toPlainText();
+    const int lo = qBound(0, startPos, int(full.size()));
+    const int hi = qBound(lo, endPos, int(full.size()));
+    QGuiApplication::clipboard()->setText(full.mid(lo, hi - lo));
 }
 
 void MarkdownHighlighter::setAccent(const QColor &color) {
@@ -613,6 +703,7 @@ void MarkdownHighlighter::flushDecorations() {
 
     const bool allChanged = (next.all != m_buckets.all);
     const bool codeChanged = (next.codeBlocks != m_buckets.codeBlocks);
+    const bool quotesCh = (next.quotes != m_buckets.quotes);
     const bool bulletsCh = (next.bullets != m_buckets.bullets);
     const bool tasksCh = (next.tasks != m_buckets.tasks);
     const bool rulesCh = (next.rules != m_buckets.rules);
@@ -622,6 +713,7 @@ void MarkdownHighlighter::flushDecorations() {
     m_buckets = std::move(next);
 
     if (codeChanged) emit codeBlocksChanged();
+    if (quotesCh) emit quotesChanged();
     if (bulletsCh) emit bulletsChanged();
     if (tasksCh) emit tasksChanged();
     if (rulesCh) emit rulesChanged();
@@ -638,6 +730,7 @@ void MarkdownHighlighter::ensureBucketsFresh() const {
 
 QVariantList MarkdownHighlighter::decorations() const { ensureBucketsFresh(); return m_buckets.all; }
 QVariantList MarkdownHighlighter::codeBlocks() const { ensureBucketsFresh(); return m_buckets.codeBlocks; }
+QVariantList MarkdownHighlighter::quotes() const { ensureBucketsFresh(); return m_buckets.quotes; }
 QVariantList MarkdownHighlighter::bullets() const { ensureBucketsFresh(); return m_buckets.bullets; }
 QVariantList MarkdownHighlighter::tasks() const { ensureBucketsFresh(); return m_buckets.tasks; }
 QVariantList MarkdownHighlighter::rules() const { ensureBucketsFresh(); return m_buckets.rules; }
@@ -646,6 +739,13 @@ QVariantList MarkdownHighlighter::tableRows() const { ensureBucketsFresh(); retu
 
 void MarkdownHighlighter::rehighlightTableAround(const QTextBlock &block) {
     if (!block.isValid()) return;
+    if (m_frontMatterEnd >= 0 && block.blockNumber() <= m_frontMatterEnd) {
+        for (int n = 0; n <= m_frontMatterEnd; ++n) {
+            const auto b = document()->findBlockByNumber(n);
+            if (b.isValid()) rehighlightBlock(b);
+        }
+        return;
+    }
     const TableRange range = findTableRange(block);
     if (!range.valid) {
         rehighlightBlock(block);
@@ -664,15 +764,15 @@ void MarkdownHighlighter::setCursorPosition(int position) {
     const auto newBlock = document() ? document()->findBlock(position) : QTextBlock();
     if (oldBlock != newBlock) {
         // Only rehighlight blocks whose rendering actually depends on cursor activity
-        // (tables, images, code fences, horizontal rules). Plain text/heading/bullet lines
-        // look identical whether active or inactive!
-        auto needsCursorRehighlight = [](const QTextBlock &b) {
+        // (tables, images, code fences, horizontal rules, front matter, callout headers).
+        auto needsCursorRehighlight = [this](const QTextBlock &b) {
             if (!b.isValid()) return false;
+            if (m_frontMatterEnd >= 0 && b.blockNumber() <= m_frontMatterEnd) return true;
             const auto *info = data(b);
-            if (info && (info->inTable || info->decoration == QLatin1String("image")
-                         || info->decoration == QLatin1String("rule"))) return true;
+            if (info && (info->inTable || info->inFrontMatter || info->decoration == QLatin1String("image")
+                         || info->decoration == QLatin1String("rule") || !info->alertKind.isEmpty())) return true;
             const QString t = b.text();
-            if (t.contains(QLatin1Char('|')) || t.contains(QLatin1String("!["))) return true;
+            if (t.contains(QLatin1Char('|')) || t.contains(QLatin1String("![")) || t.contains(QLatin1String("[!"))) return true;
             static const QRegularExpression fenceOrRule(QStringLiteral(R"(^\s*(`{3,}|~{3,}|-{3,}|\*{3,}))"));
             return fenceOrRule.match(t).hasMatch();
         };
@@ -684,28 +784,96 @@ void MarkdownHighlighter::setCursorPosition(int position) {
 
 MarkdownHighlighter::DecorationBuckets MarkdownHighlighter::computeBuckets() const {
     DecorationBuckets out;
-    if (!document()) return out;
+    if (!document() || m_rawMode) return out;
     int codeStart = -1, codeEnd = -1;
+    QString codeLang;
+    int quoteStart = -1, quoteEnd = -1, quoteDepth = 0;
+    QString quoteAlert;
+    int fmStart = -1, fmEnd = -1;
+
     auto flushCode = [&] {
         if (codeStart >= 0) {
             const QVariantMap item{
                 {QStringLiteral("position"), codeStart},
                 {QStringLiteral("endPosition"), codeEnd},
+                {QStringLiteral("language"), codeLang},
                 {QStringLiteral("kind"), QStringLiteral("code")}
             };
             out.codeBlocks.append(item);
             out.all.append(item);
         }
         codeStart = -1;
+        codeLang.clear();
     };
+    auto flushQuote = [&] {
+        if (quoteStart >= 0) {
+            const QVariantMap item{
+                {QStringLiteral("position"), quoteStart},
+                {QStringLiteral("endPosition"), quoteEnd},
+                {QStringLiteral("depth"), quoteDepth},
+                {QStringLiteral("alertKind"), quoteAlert},
+                {QStringLiteral("frontMatter"), false},
+                {QStringLiteral("kind"), QStringLiteral("quote")}
+            };
+            out.quotes.append(item);
+            out.all.append(item);
+        }
+        quoteStart = -1;
+        quoteDepth = 0;
+        quoteAlert.clear();
+    };
+    auto flushFrontMatter = [&] {
+        if (fmStart >= 0) {
+            const QVariantMap item{
+                {QStringLiteral("position"), fmStart},
+                {QStringLiteral("endPosition"), fmEnd},
+                {QStringLiteral("depth"), 1},
+                {QStringLiteral("alertKind"), QString()},
+                {QStringLiteral("frontMatter"), true},
+                {QStringLiteral("kind"), QStringLiteral("frontMatter")}
+            };
+            out.quotes.append(item);
+            out.all.append(item);
+        }
+        fmStart = -1;
+    };
+
     for (auto block = document()->begin(); block.isValid(); block = block.next()) {
         const auto *info = data(block);
+        if (info && info->inFrontMatter) {
+            flushCode();
+            flushQuote();
+            if (fmStart < 0) fmStart = block.position();
+            fmEnd = block.position() + block.length() - 1;
+            continue;
+        }
+        flushFrontMatter();
+
         if (info && info->code) {
-            if (codeStart < 0) codeStart = block.position();
+            flushQuote();
+            if (codeStart < 0) {
+                codeStart = block.position();
+                codeLang = info->language;
+            }
             codeEnd = block.position() + block.length() - 1;
             continue;
         }
         flushCode();
+
+        if (info && info->quoteDepth > 0) {
+            if (quoteStart >= 0 && quoteAlert != info->alertKind) {
+                flushQuote();
+            }
+            if (quoteStart < 0) {
+                quoteStart = block.position();
+                quoteDepth = info->quoteDepth;
+                quoteAlert = info->alertKind;
+            }
+            quoteEnd = block.position() + block.length() - 1;
+        } else {
+            flushQuote();
+        }
+
         if (info && !info->decoration.isEmpty()) {
             const QString &kind = info->decoration;
             const int anchorPos = block.position() + (info->decorationAnchor > 0 ? info->decorationAnchor : info->decorationOffset);
@@ -752,7 +920,9 @@ MarkdownHighlighter::DecorationBuckets MarkdownHighlighter::computeBuckets() con
             }
         }
     }
+    flushFrontMatter();
     flushCode();
+    flushQuote();
     return out;
 }
 
@@ -1192,8 +1362,41 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
         scheduleDecorationsUpdate();
         return;
     }
+    if (currentBlock().blockNumber() == 0) {
+        refreshDocumentMeta();
+    }
     const auto cursorBlock = document()->findBlock(m_cursorPosition);
     const bool active = (cursorBlock == currentBlock());
+
+    // YAML Front Matter (--- on line 0 closed by --- or ...).
+    if (m_frontMatterEnd >= 0 && currentBlock().blockNumber() <= m_frontMatterEnd) {
+        setCurrentBlockState(0);
+        const bool fmActive = cursorBlock.isValid() && cursorBlock.blockNumber() <= m_frontMatterEnd;
+        const bool isDelim = (currentBlock().blockNumber() == 0 || currentBlock().blockNumber() == m_frontMatterEnd);
+        QTextCharFormat fmFmt = m_codeFormat;
+        fmFmt.setForeground(m_muted);
+        fmFmt.setProperty(QTextFormat::FontPixelSize, qMax(11, m_fontSize - 2));
+        setFormat(0, text.size(), fmFmt);
+        if (isDelim && !fmActive) {
+            queueBlockMargin(currentBlock().blockNumber(), 0.0, 0.0);
+            hide(0, text.size());
+        } else {
+            info->inFrontMatter = !isDelim || fmActive;
+            queueBlockMargin(currentBlock().blockNumber(), 12.0, 0.0);
+            if (!isDelim) {
+                const int colon = text.indexOf(QLatin1Char(':'));
+                if (colon > 0) {
+                    QTextCharFormat keyFmt = fmFmt;
+                    keyFmt.setForeground(m_accent);
+                    keyFmt.setFontWeight(QFont::Bold);
+                    setFormat(0, colon, keyFmt);
+                }
+            }
+        }
+        applySearchHighlights(text);
+        scheduleDecorationsUpdate();
+        return;
+    }
 
     static const QRegularExpression fence(QStringLiteral(R"(^\s{0,3}(`{3,}|~{3,})(.*)$)"));
     const int previous = previousBlockState() > 0 ? previousBlockState() : 0;
@@ -1480,15 +1683,67 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
             contentStart = h.capturedStart(2);
             info->hidden.append({0, contentStart});
         }
-    } else if (text.startsWith(QLatin1String("> "))) {
-        QTextCharFormat quote;
-        quote.setForeground(m_muted);
-        quote.setFontItalic(true);
-        quote.setBackground(m_codeBackground);
-        setFormat(0, text.size(), quote);
-        contentStart = 2;
-        info->hidden.append({0, 2});
-        desiredLeftMargin = 14.0;
+    } else if (firstChar == QLatin1Char('>')) {
+        static const QRegularExpression quoteRe(QStringLiteral(R"(^((?:>[ \t]?)+)(.*)$)"));
+        static const QRegularExpression alertRe(QStringLiteral(R"(^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$)"), QRegularExpression::CaseInsensitiveOption);
+        const auto qm = quoteRe.match(text);
+        if (qm.hasMatch()) {
+            const QString prefix = qm.captured(1);
+            const QString body = qm.captured(2);
+            const int depth = prefix.count(QLatin1Char('>'));
+            info->quoteDepth = depth;
+            contentStart = qm.capturedStart(2);
+            info->hidden.append({0, contentStart});
+            desiredLeftMargin = depth * 16.0;
+
+            const auto *prevData = data(currentBlock().previous());
+            const auto am = alertRe.match(body.trimmed());
+            if (am.hasMatch() && (!prevData || prevData->quoteDepth == 0)) {
+                info->alertKind = am.captured(1).toLower();
+                const QColor alertCol = alertAccentColor(info->alertKind, m_accent);
+                QTextCharFormat hdr;
+                hdr.setForeground(alertCol);
+                hdr.setFontWeight(QFont::Bold);
+                setFormat(contentStart, text.size() - contentStart, hdr);
+                if (!active) {
+                    const int openBracket = text.indexOf(QLatin1String("[!"), contentStart);
+                    const int closeBracket = text.indexOf(QLatin1Char(']'), openBracket + 2);
+                    if (openBracket >= contentStart && closeBracket > openBracket + 2) {
+                        info->hidden.append({openBracket, 2});
+                        info->hidden.append({closeBracket, 1});
+                    }
+                }
+            } else {
+                if (prevData && prevData->quoteDepth > 0 && !prevData->alertKind.isEmpty()) {
+                    info->alertKind = prevData->alertKind;
+                }
+                QTextCharFormat quote;
+                if (info->alertKind.isEmpty()) {
+                    quote.setForeground(m_muted);
+                    quote.setFontItalic(true);
+                }
+                setFormat(contentStart, text.size() - contentStart, quote);
+            }
+        }
+    } else if (firstChar == QLatin1Char('[') && text.contains(QLatin1String("]:"))) {
+        static const QRegularExpression refDefRe(QStringLiteral(R"(^\s{0,3}\[([^\]]+)\]:\s*<?(\S+?)>?(?:\s+["'(].*["')])?\s*$)"));
+        const auto rm = refDefRe.match(text);
+        if (rm.hasMatch()) {
+            queueBlockMargin(currentBlock().blockNumber(), 0.0, 0.0);
+            QTextCharFormat defFmt = m_codeFormat;
+            defFmt.setForeground(m_muted);
+            defFmt.setProperty(QTextFormat::FontPixelSize, qMax(11, m_fontSize - 2));
+            setFormat(0, text.size(), defFmt);
+            QTextCharFormat urlFmt = defFmt;
+            urlFmt.setForeground(m_accent);
+            urlFmt.setFontUnderline(true);
+            urlFmt.setAnchor(true);
+            urlFmt.setAnchorHref(rm.captured(2));
+            setFormat(rm.capturedStart(2), rm.capturedLength(2), urlFmt);
+            applySearchHighlights(text);
+            scheduleDecorationsUpdate();
+            return;
+        }
     } else if (firstChar == QLatin1Char('-') || firstChar == QLatin1Char('*') || firstChar == QLatin1Char('+')
                || firstChar == QLatin1Char(' ') || firstChar == QLatin1Char('\t') || firstChar.isDigit()) {
         if (!active && currentBlock().next().isValid() && ruleRe.match(text).hasMatch()) {
@@ -1554,11 +1809,17 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
     queueBlockMargin(currentBlock().blockNumber(), desiredLeftMargin, desiredTextIndent);
 
     static const QRegularExpression linkRe(QStringLiteral(R"(\[([^\]]+)\]\(([^)]+)\))"));
+    static const QRegularExpression refLinkRe(QStringLiteral(R"(\[([^\]]+)\]\[([^\]]*)\])"));
     static const QRegularExpression urlRe(QStringLiteral(R"((https?://[^\s<>()]+|www\.[^\s<>()]+))"));
 
     const int n = text.size();
     for (int pos = contentStart; pos < n;) {
         const QChar ch = text.at(pos);
+        if (ch == QLatin1Char('\\') && pos + 1 < n && isAsciiPunctuation(text.at(pos + 1))) {
+            info->hidden.append({pos, 1});
+            pos += 2;
+            continue;
+        }
         if (ch != QLatin1Char('*') && ch != QLatin1Char('_') && ch != QLatin1Char('~')
             && ch != QLatin1Char('`') && ch != QLatin1Char('[') && ch != QLatin1Char('h')
             && ch != QLatin1Char('w')) {
@@ -1633,6 +1894,25 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
                 info->hidden.append({pos + 1 + int(link.capturedLength(1)), int(link.capturedLength() - link.capturedLength(1) - 1)});
                 pos += link.capturedLength();
                 continue;
+            }
+            if (!m_refLinks.isEmpty()) {
+                const auto ref = refLinkRe.match(text, pos, QRegularExpression::NormalMatch, QRegularExpression::AnchorAtOffsetMatchOption);
+                if (ref.hasMatch()) {
+                    const QString label = ref.captured(1);
+                    const QString key = (ref.captured(2).isEmpty() ? label : ref.captured(2)).simplified().toLower();
+                    const auto it = m_refLinks.constFind(key);
+                    if (it != m_refLinks.constEnd()) {
+                        style.setForeground(m_accent);
+                        style.setFontUnderline(true);
+                        style.setAnchor(true);
+                        style.setAnchorHref(it.value());
+                        mergeSpan(pos + 1, int(label.size()), style);
+                        info->hidden.append({pos, 1});
+                        info->hidden.append({pos + 1 + int(label.size()), int(ref.capturedLength() - label.size() - 1)});
+                        pos += ref.capturedLength();
+                        continue;
+                    }
+                }
             }
         }
         if ((ch == QLatin1Char('h') && (rest.startsWith(u"http://") || rest.startsWith(u"https://")))
