@@ -1,26 +1,56 @@
 # DeskMD
 
-A lightweight, native Qt 6 standalone Markdown editor for Linux. Write in plain
-Markdown with live in-place formatting, inline image previews, Markdown tables,
-a collapsible sidebar for your notes folder, and persistent open project files
-across restarts — with no webview and no system tray required.
+A fast, native Qt 6 Markdown editor for Linux — no Electron, no webview, and no
+split preview pane. Keep your notes folder and Markdown files from across your
+projects together in one clean sidebar.
 
 ![DeskMD showing live Markdown rendering, side-by-side images in a table, internal links, persistent open files in the sidebar, and the top-right raw mode switch](screenshots/Screenshot.png)
 
 ## Features
 
-- **Collapsible & resizable sidebar** (`Ctrl+\` or `F9`) with instant filtering
-- **Persistent Open Files** — open Markdown files from any project folder (`Ctrl+O`, drag-and-drop, or `deskmd path/to/file.md`); they remain in your sidebar across restarts until you explicitly close them
-- **Configurable notes folder** — defaults to `~/Documents/DeskMD` (not hidden), changeable anytime in Settings, with rename and recoverable `.trash` deletion
-- **Live in-place Markdown editing** — headings (`#`–`######`), bold, italic, strikethrough, inline code, blockquotes, nested bullet/numbered lists with hanging indents and `Tab`/`Shift+Tab` indenting, clickable task checkboxes, horizontal rules, Markdown tables, and fenced code blocks with syntax highlighting (`c`, `java`, `python`)
-- **Inline images & tables** — renders local `![alt](path)` images (standalone or side-by-side inside tables) with automatic scaling, HiDPI/SVG crispness, EXIF orientation, `%20` unescaping, click-to-edit syntax, and optional remote `http(s)` image loading (disabled by default for privacy)
-- **Internal & external links** — `Ctrl+click` jumps to same-document `#heading` anchors, opens relative `.md` links directly inside DeskMD, and launches web/external links in your default browser
-- **Per-file Raw plain-text toggle** — unobtrusive switch in the top-right of the editor (`Ctrl+Shift+M`) toggles between rendered Markdown and literal plain text, remembered per file while tracked in the sidebar
-- **Paste & drag-and-drop images** — pasting a clipboard image or dropping an image onto the editor saves it to `assets/` and inserts the Markdown link automatically
-- **Formatting toolbar & shortcuts** — bold, italic, strikethrough, headings, code, blockquotes, lists, tasks, links, images, and `Ctrl+Wheel` zoom
-- **In-document Find & Replace** (`Ctrl+F` / `Ctrl+H`) with match highlighting and case sensitivity
-- **Safe autosave & live file watching** — preserves original Markdown (no HTML round-trip or noisy line-wrap diffs), watches external edits including atomic saves, and prompts cleanly with Reload or Overwrite on conflicts
-- **11 built-in color schemes** — Follow System, Midnight Dark, Clean Light, Cappuccino, Deep Forest, Tokyo Night, Nord, Gruvbox Dark, Dracula, Solarized Light, and Latte Cream, targeting **Qt 6.4+**
+- **Native Qt 6, zero webview** — instant startup, low memory, crisp desktop scrolling, and Qt 6.4+ compatibility across Linux distros
+- **Live in-place editing, pure Markdown on disk** — headings, lists, checkboxes, tables, syntax-highlighted code blocks, and inline images render right as you type without an HTML round-trip or noisy line-wrap diffs
+- **Notes and project files in one sidebar** — combines your configurable notes folder (`~/Documents/DeskMD`) with Markdown files opened from any project repo, remembering open files across restarts until you close them
+- **Per-file Raw plain-text switch** — flip any document between rendered Markdown and literal plain text from the top-right switch (`Ctrl+Shift+M`), remembered per file
+- **Inline images & internal links** — renders local images (standalone or side-by-side in tables), saves pasted/dropped images into `assets/`, jumps to `#heading` anchors, and opens relative `.md` links directly inside DeskMD
+- **Safe alongside git and other editors** — automatically reloads external edits (including atomic saves) and prompts with Reload or Overwrite if a file changes on disk while you have unsaved edits
+- **11 distinct color schemes** — Follow System, Midnight Dark, Clean Light, Cappuccino, Deep Forest, Tokyo Night, Nord, Gruvbox Dark, Dracula, Solarized Light, and Latte Cream
+
+## Installation
+
+### Arch Linux (AUR)
+
+Install [deskmd-git](https://aur.archlinux.org/packages/deskmd-git) from the AUR (for example with `yay`):
+
+```bash
+yay -S deskmd-git
+```
+
+### Debian / Ubuntu (`.deb`)
+
+Download the `.deb` package from [GitHub Releases](https://github.com/rabfulton/DeskMD/releases) and install it:
+
+```bash
+sudo apt install ./deskmd_*.deb
+```
+
+### Fedora / RHEL (`.rpm`)
+
+Download the `.rpm` package from [GitHub Releases](https://github.com/rabfulton/DeskMD/releases) and install it:
+
+```bash
+sudo dnf install ./deskmd-*.rpm
+```
+
+## Files
+
+| Location | Purpose |
+| --- | --- |
+| `~/Documents/DeskMD/` | Default notes folder (configurable in Settings) |
+| `~/Documents/DeskMD/.trash/` | Recoverable deleted notes |
+| `~/.config/deskmd/settings.ini` | App preferences, color scheme, and notes folder |
+| `~/.config/deskmd/session.ini` | Remembered open external files and per-file raw mode |
+| `~/.config/deskmd/shortcuts.ini` | Customizable keyboard shortcuts |
 
 ## Keyboard Shortcuts
 
@@ -46,16 +76,6 @@ across restarts — with no webview and no system tray required.
 
 Shortcuts can be customized in `~/.config/deskmd/shortcuts.ini` (changes apply
 without restarting).
-
-## Files
-
-| Location | Purpose |
-| --- | --- |
-| `~/Documents/DeskMD/` | Default notes folder (configurable in Settings) |
-| `~/Documents/DeskMD/.trash/` | Recoverable deleted notes |
-| `~/.config/deskmd/settings.ini` | App preferences, color scheme, and notes folder |
-| `~/.config/deskmd/session.ini` | Remembered open external files and per-file raw mode |
-| `~/.config/deskmd/shortcuts.ini` | Customizable keyboard shortcuts |
 
 ## Building From Source
 
