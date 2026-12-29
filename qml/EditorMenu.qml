@@ -6,6 +6,7 @@ Menu {
     required property var editor
     required property var theme
     signal pasteRequested()
+    signal renumberRequested()
     signal insertImageRequested()
 
     MenuItem {
@@ -40,6 +41,11 @@ Menu {
         onTriggered: root.editor.selectAll()
     }
     MenuSeparator {}
+    MenuItem {
+        text: "Renumber List"
+        enabled: !Notes.currentRawMode
+        onTriggered: root.renumberRequested()
+    }
     MenuItem {
         text: "Insert Image…"
         onTriggered: root.insertImageRequested()

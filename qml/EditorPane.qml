@@ -38,6 +38,11 @@ Rectangle {
     }
     function formatQuote() { applySelectionResult(renderer.toggleLinePrefix(editor.selectionStart, editor.selectionEnd, "> ")) }
     function formatBullet() { applySelectionResult(renderer.toggleLinePrefix(editor.selectionStart, editor.selectionEnd, "- ")) }
+    function renumberList() {
+        const position = renderer.renumberList(editor.cursorPosition)
+        if (position >= 0) editor.cursorPosition = position
+        editor.forceActiveFocus()
+    }
     function formatTask() { applySelectionResult(renderer.toggleLinePrefix(editor.selectionStart, editor.selectionEnd, "- [ ] ")) }
     function formatLink() { applySelectionResult(renderer.insertLink(editor.selectionStart, editor.selectionEnd)) }
     function formatCodeBlock() { applySelectionResult(renderer.insertCodeBlock(editor.selectionStart, editor.selectionEnd)) }
@@ -70,6 +75,35 @@ Rectangle {
     }
 
     property string pendingAnchor: ""
+    property string displayedPath: ""
+    property int restoreGeneration: 0
+    property bool followCaret: false
+
+    function rememberPosition() {
+        if (displayedPath !== "" && displayedPath === Notes.currentPath)
+            Notes.rememberPosition(editor.cursorPosition, Math.round(editorFlick.contentY))
+    }
+
+    function attachDocument() {
+        displayedPath = ""
+        followCaret = false
+        const generation = ++restoreGeneration
+        const saved = Notes.readingPosition()
+        const fragment = pendingAnchor
+        pendingAnchor = ""
+        renderer.setDocumentDirectoryQuiet(Notes.currentDirectory)
+        Notes.attachEditor(editor.textDocument)
+        editor.cursorPosition = Math.min(saved.x, editor.length)
+        editorFlick.scrollToY(saved.y)
+        // The first layout determines the scroll range. Ignore stale callbacks on rapid switches.
+        Qt.callLater(function() {
+            if (generation !== restoreGeneration) return
+            editorFlick.scrollToY(saved.y)
+            displayedPath = Notes.currentPath
+            if (fragment !== "") jumpToAnchor(fragment)
+            rememberPosition()
+        })
+    }
 
     function jumpToAnchor(fragment) {
         const pos = renderer.anchorPosition(fragment)
@@ -201,6 +235,8 @@ Rectangle {
 
             DesktopFlickable {
                 id: editorFlick
+                objectName: "editorFlick"
+                onContentYChanged: root.rememberPosition()
                 anchors.fill: parent
                 contentWidth: width
                 contentHeight: Math.max(height, editor.implicitHeight + 64)
@@ -254,6 +290,7 @@ Rectangle {
                             editor: editor
                             theme: root.theme
                             onPasteRequested: root.smartPaste()
+                            onRenumberRequested: root.renumberList()
                             onInsertImageRequested: root.insertImageRequested()
                         }
 
@@ -274,7 +311,7 @@ Rectangle {
                                     return
                                 }
                             }
-                            if (event.modifiers === Qt.NoModifier) {
+                            if (event.modifiers === Qt.NoModifier || (event.key === Qt.Key_Enter && event.modifiers === Qt.KeypadModifier)) {
                                 const pos = renderer.editKey(cursorPosition, selectionStart, selectionEnd, event.key, event.modifiers)
                                 if (pos >= 0) {
                                     cursorPosition = pos
@@ -291,13 +328,12 @@ Rectangle {
                             }
                         }
 
-                        Component.onCompleted: {
-                            renderer.setDocumentDirectoryQuiet(Notes.currentDirectory)
-                            Notes.attachEditor(textDocument)
-                        }
+                        Component.onCompleted: root.attachDocument()
 
                         onCursorRectangleChanged: {
-                            if (editorFlick.height <= 0 || !activeFocus) return
+                            // A delayed layout can change the caret rectangle without
+                            // moving the caret. Keep the independent reading position.
+                            if (!root.followCaret || editorFlick.height <= 0 || !activeFocus) return
                             const topY = y + cursorRectangle.y
                             const bottomY = topY + cursorRectangle.height
                             if (topY < editorFlick.contentY + 24) {
@@ -308,6 +344,8 @@ Rectangle {
                         }
 
                         onCursorPositionChanged: {
+                            root.followCaret = root.displayedPath !== ""
+                            root.rememberPosition()
                             if (!renderer) return
                             if (selectionStart !== selectionEnd) return
                             const position = renderer.taskContentPosition(cursorPosition)
@@ -316,17 +354,7 @@ Rectangle {
 
                         Connections {
                             target: Notes
-                            function onCurrentChanged() {
-                                renderer.setDocumentDirectoryQuiet(Notes.currentDirectory)
-                                Notes.attachEditor(editor.textDocument)
-                                editor.cursorPosition = 0
-                                editorFlick.scrollToY(0)
-                                if (root.pendingAnchor !== "") {
-                                    const frag = root.pendingAnchor
-                                    root.pendingAnchor = ""
-                                    Qt.callLater(function() { root.jumpToAnchor(frag) })
-                                }
-                            }
+                            function onCurrentChanged() { root.attachDocument() }
                         }
 
                         MarkdownHighlighter {
@@ -801,7 +829,7 @@ Rectangle {
                                                             if (target !== "") Qt.openUrlExternally(target)
                                                             return
                                                         }
-                                                        editor.cursorPosition = tableRowFrame.modelData.position
+                                                        editor.cursorPosition = tableRowFrame.modelData.position + cellItem.modelData.offset
                                                         editor.forceActiveFocus()
                                                     }
                                                 }
@@ -837,7 +865,7 @@ Rectangle {
                                                             mouse.accepted = false
                                                             return
                                                         }
-                                                        editor.cursorPosition = tableRowFrame.modelData.position
+                                                        editor.cursorPosition = tableRowFrame.modelData.position + cellItem.modelData.offset
                                                         editor.forceActiveFocus()
                                                     }
                                                 }

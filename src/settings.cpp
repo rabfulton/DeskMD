@@ -1,7 +1,10 @@
 #include "settings.h"
 
 #include <QDir>
+#include <QGuiApplication>
+#include <QScreen>
 #include <QSettings>
+#include <QTimer>
 #include <QStandardPaths>
 #include <QUrl>
 
@@ -54,8 +57,6 @@ AppSettings::AppSettings(QObject *parent) : QObject(parent) {
     m_loadRemoteImages = s.value(QStringLiteral("loadRemoteImages"), false).toBool();
     m_sidebarVisible = s.value(QStringLiteral("sidebarVisible"), true).toBool();
     m_sidebarWidth = qBound(180, s.value(QStringLiteral("sidebarWidth"), 260).toInt(), 520);
-    m_windowWidth = qBound(560, s.value(QStringLiteral("windowWidth"), 1080).toInt(), 3840);
-    m_windowHeight = qBound(400, s.value(QStringLiteral("windowHeight"), 720).toInt(), 2160);
     m_showToolbar = s.value(QStringLiteral("showToolbar"), true).toBool();
     m_confirmDelete = s.value(QStringLiteral("confirmDelete"), true).toBool();
 }
@@ -77,8 +78,6 @@ void AppSettings::save() {
     s.setValue(QStringLiteral("loadRemoteImages"), m_loadRemoteImages);
     s.setValue(QStringLiteral("sidebarVisible"), m_sidebarVisible);
     s.setValue(QStringLiteral("sidebarWidth"), m_sidebarWidth);
-    s.setValue(QStringLiteral("windowWidth"), m_windowWidth);
-    s.setValue(QStringLiteral("windowHeight"), m_windowHeight);
     s.setValue(QStringLiteral("showToolbar"), m_showToolbar);
     s.setValue(QStringLiteral("confirmDelete"), m_confirmDelete);
     s.sync();
@@ -143,20 +142,64 @@ void AppSettings::setSidebarWidth(int width) {
     emit changed();
 }
 
-void AppSettings::setWindowWidth(int width) {
-    width = qBound(560, width, 3840);
-    if (width == m_windowWidth) return;
-    m_windowWidth = width;
-    save();
-    emit changed();
+void AppSettings::restoreWindow(QWindow *window) {
+    QSettings s(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("deskmd"), QStringLiteral("settings"));
+    m_windowSize = QSize(s.value("windowWidth", 1080).toInt(), s.value("windowHeight", 720).toInt());
+    const bool x11 = QGuiApplication::platformName() == QLatin1String("xcb");
+    const auto savedPosition = s.value("windowFramePosition");
+    QScreen *screen = window->screen();
+    if (x11 && savedPosition.canConvert<QPoint>()) {
+        m_framePosition = savedPosition.toPoint();
+        m_frameExtra = s.value("windowFrameExtra").toSize().expandedTo(QSize(0, 0));
+        if (auto *savedScreen = QGuiApplication::screenAt(*m_framePosition)) screen = savedScreen;
+        else m_framePosition.reset(); // A disconnected monitor leaves placement to the WM.
+    }
+
+    // Qt sizes the client area. Account for the X11 title bar and borders
+    // when fitting it into the current desktop's usable area.
+    const QRect area = screen->availableGeometry();
+    m_windowSize = m_windowSize.boundedTo(area.size() - m_frameExtra).expandedTo(window->minimumSize());
+    window->resize(m_windowSize);
+    if (m_framePosition) {
+        const QSize room = (area.size() - m_windowSize - m_frameExtra).expandedTo(QSize(0, 0));
+        m_framePosition->setX(qBound(area.x(), m_framePosition->x(), area.x() + room.width()));
+        m_framePosition->setY(qBound(area.y(), m_framePosition->y(), area.y() + room.height()));
+        window->setFramePosition(*m_framePosition);
+    }
+    if (s.value("windowMaximized", false).toBool()) window->setWindowState(Qt::WindowMaximized);
+
+    // Window managers can send a resize before the maximize notification.
+    // Wait for the transition to settle and keep normal geometry in memory.
+    auto *settled = new QTimer(window);
+    settled->setSingleShot(true);
+    settled->setInterval(150);
+    const auto schedule = [settled] { settled->start(); };
+    connect(window, &QWindow::xChanged, settled, schedule);
+    connect(window, &QWindow::yChanged, settled, schedule);
+    connect(window, &QWindow::widthChanged, settled, schedule);
+    connect(window, &QWindow::heightChanged, settled, schedule);
+    connect(settled, &QTimer::timeout, this, [this, window] { rememberNormalGeometry(window); });
 }
 
-void AppSettings::setWindowHeight(int height) {
-    height = qBound(400, height, 2160);
-    if (height == m_windowHeight) return;
-    m_windowHeight = height;
-    save();
-    emit changed();
+void AppSettings::rememberNormalGeometry(QWindow *window) {
+    if (window->windowStates() != Qt::WindowNoState || window->size().isEmpty()) return;
+    m_windowSize = window->size();
+    if (QGuiApplication::platformName() == QLatin1String("xcb")) {
+        m_framePosition = window->framePosition();
+        m_frameExtra = window->frameGeometry().size() - m_windowSize;
+    }
+}
+
+void AppSettings::saveWindow(QWindow *window) {
+    rememberNormalGeometry(window);
+    QSettings s(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("deskmd"), QStringLiteral("settings"));
+    s.setValue("windowWidth", m_windowSize.width());
+    s.setValue("windowHeight", m_windowSize.height());
+    s.setValue("windowMaximized", window->windowStates().testFlag(Qt::WindowMaximized));
+    if (m_framePosition) {
+        s.setValue("windowFramePosition", *m_framePosition);
+        s.setValue("windowFrameExtra", m_frameExtra);
+    }
 }
 
 void AppSettings::setShowToolbar(bool visible) {

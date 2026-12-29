@@ -104,6 +104,7 @@ public:
     Q_INVOKABLE int editKey(int position, int start, int end, int key, int modifiers = 0);
     Q_INVOKABLE QString linkAt(int position) const;
     Q_INVOKABLE int anchorPosition(const QString &fragment) const;
+    Q_INVOKABLE int renumberList(int position);
     Q_INVOKABLE bool toggleTask(int position);
     Q_INVOKABLE int taskContentPosition(int position) const;
     Q_INVOKABLE void copyCodeBlock(int startPos, int endPos) const;

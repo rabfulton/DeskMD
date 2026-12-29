@@ -85,46 +85,43 @@ const QRegularExpression &standaloneImageExpression() {
     return expression;
 }
 
-QStringList splitTableCells(const QString &line) {
-    QString s = line.trimmed();
-    if (!s.contains(QLatin1Char('|'))) return {};
-    if (s.startsWith(QLatin1Char('|'))) s.remove(0, 1);
-    if (s.endsWith(QLatin1Char('|')) && !s.endsWith(QLatin1String("\\|"))) s.chop(1);
-
-    QStringList cells;
-    QString current;
+// Keep source offsets for keyboard navigation. Rendering uses the same boundaries.
+QList<Span> tableCells(const QString &line) {
+    if (!line.contains(QLatin1Char('|'))) return {};
+    int start = 0, end = line.size();
+    while (start < end && line.at(start).isSpace()) ++start;
+    while (end > start && line.at(end - 1).isSpace()) --end;
+    if (line.at(start) == QLatin1Char('|')) ++start;
+    QList<Span> cells;
     bool inCode = false;
-    for (int i = 0; i < s.size(); ++i) {
-        const QChar ch = s.at(i);
-        if (ch == QLatin1Char('\\') && i + 1 < s.size() && s.at(i + 1) == QLatin1Char('|')) {
-            current.append(QLatin1Char('|'));
+    for (int i = start; i < end; ++i) {
+        const QChar ch = line.at(i);
+        if (ch == QLatin1Char('\\') && i + 1 < end) {
             ++i;
-            continue;
-        }
-        if (ch == QLatin1Char('`')) {
+        } else if (ch == QLatin1Char('`')) {
             inCode = !inCode;
-            current.append(ch);
-            continue;
+        } else if (!inCode && ch == QLatin1Char('|')) {
+            cells.append({start, i - start});
+            start = i + 1;
         }
-        if (ch == QLatin1Char('|') && !inCode) {
-            cells.append(current.trimmed());
-            current.clear();
-            continue;
-        }
-        current.append(ch);
     }
-    cells.append(current.trimmed());
+    if (start < end || cells.isEmpty()) cells.append({start, end - start});
     return cells;
+}
+
+QString cellText(const QString &line, Span cell) {
+    return line.mid(cell.start, cell.length).trimmed().replace(QLatin1String("\\|"), QLatin1String("|"));
 }
 
 bool isTableDelimiterLine(const QString &line, QStringList *outAligns = nullptr) {
     if (!line.contains(QLatin1Char('|'))) return false;
-    const QStringList cells = splitTableCells(line);
+    const auto cells = tableCells(line);
     if (cells.isEmpty()) return false;
     static const QRegularExpression delimRe(QStringLiteral(R"(^:?-{3,}:?$)"));
     QStringList aligns;
     aligns.reserve(cells.size());
-    for (const auto &cell : cells) {
+    for (const auto span : cells) {
+        const auto cell = cellText(line, span);
         if (!delimRe.match(cell).hasMatch()) return false;
         const bool left = cell.startsWith(QLatin1Char(':'));
         const bool right = cell.endsWith(QLatin1Char(':'));
@@ -137,9 +134,7 @@ bool isTableDelimiterLine(const QString &line, QStringList *outAligns = nullptr)
 }
 
 bool looksLikeTableRow(const QString &line) {
-    const QString trimmed = line.trimmed();
-    if (trimmed.isEmpty() || !trimmed.contains(QLatin1Char('|'))) return false;
-    return !splitTableCells(trimmed).isEmpty();
+    return line.contains(QLatin1Char('|'));
 }
 
 struct TableRange {
@@ -179,6 +174,62 @@ TableRange findTableRange(const QTextBlock &block) {
     range.delimiter = delim;
     range.last = bottom;
     return range;
+}
+
+int cellOffset(const QString &line, Span cell) {
+    int offset = cell.start;
+    const int end = offset + cell.length;
+    while (offset < end && line.at(offset).isSpace()) ++offset;
+    if (offset == end && cell.length > 1) offset = cell.start + 1;
+    return offset;
+}
+
+int editTable(const TableRange &table, const QTextBlock &block, int position, bool tab, bool backwards) {
+    const QString line = block.text();
+    const auto cells = tableCells(line);
+    if (tab) {
+        int index = 0;
+        while (index + 1 < cells.size() && position >= block.position() + cells[index + 1].start) ++index;
+        if (block != table.delimiter) {
+            index += backwards ? -1 : 1;
+            if (index >= 0 && index < cells.size()) return block.position() + cellOffset(line, cells[index]);
+        }
+        if (backwards) {
+            if (block == table.first) return position;
+            const auto prev = block.previous() == table.delimiter ? table.first : block.previous();
+            return prev.position() + cellOffset(prev.text(), tableCells(prev.text()).last());
+        }
+        if (block != table.last && !(block == table.first && table.last == table.delimiter)) {
+            const auto next = block == table.first ? table.delimiter.next() : block.next();
+            return next.position() + cellOffset(next.text(), tableCells(next.text()).first());
+        }
+    }
+
+    QTextCursor cursor(block);
+    if (!tab && block != table.first && block != table.delimiter &&
+        std::all_of(cells.cbegin(), cells.cend(), [&](Span c) { return line.mid(c.start, c.length).trimmed().isEmpty(); })) {
+        // Exit on an empty row without splitting the table or overwriting the next paragraph.
+        cursor.beginEditBlock();
+        cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+        cursor.removeSelectedText();
+        if (block != table.last) {
+            cursor.deletePreviousChar();
+            cursor.setPosition(table.last.position() + table.last.length() - 1);
+            cursor.insertBlock();
+        }
+        cursor.endEditBlock();
+        return cursor.position();
+    }
+    const auto after = block == table.first ? table.delimiter : block;
+    const QString header = table.first.text();
+    const QString indent = header.left(header.indexOf(header.trimmed()));
+    const QString row = indent + QLatin1Char('|') + QStringLiteral("  |").repeated(table.aligns.size());
+    cursor.setPosition(after.position() + after.length() - 1);
+    const int firstCell = cursor.position() + 1 + indent.size() + 2;
+    cursor.beginEditBlock();
+    cursor.insertText(QLatin1Char('\n') + row);
+    cursor.endEditBlock();
+    return firstCell;
 }
 
 QString headingSlug(const QString &rawHeading) {
@@ -325,7 +376,7 @@ void MarkdownHighlighter::refreshDocumentMeta() {
         }
         if (line.contains(QLatin1String("]:"))) {
             const auto m = refDefRe.match(line);
-            if (m.hasMatch()) {
+            if (m.hasMatch() && !m.captured(1).startsWith(QLatin1Char('^'))) {
                 const QString id = m.captured(1).simplified().toLower();
                 if (!id.isEmpty() && !m_refLinks.contains(id)) {
                     m_refLinks.insert(id, m.captured(2));
@@ -949,8 +1000,23 @@ int MarkdownHighlighter::moveCursor(int position, int direction) const {
 int MarkdownHighlighter::editKey(int position, int start, int end, int key, int modifiers) {
     if (!document() || m_rawMode) return -1;
 
+    const bool tab = key == Qt::Key_Tab || key == Qt::Key_Backtab;
+    if (start == end && (tab || key == Qt::Key_Return || key == Qt::Key_Enter)) {
+        const auto row = document()->findBlock(position);
+        if (row.userState() <= 0 && row.previous().userState() <= 0 && row.blockNumber() > m_frontMatterEnd) {
+            const auto table = findTableRange(row);
+            if (table.valid) {
+                const bool backwards = key == Qt::Key_Backtab || (modifiers & Qt::ShiftModifier);
+                const int next = editTable(table, row, position, tab, backwards);
+                // Clearing the last row exits the table without changing blocks.
+                if (!tab && document()->findBlock(next).text().isEmpty()) rehighlightTableAround(table.first);
+                return next;
+            }
+        }
+    }
+
     // Tab / Shift+Tab indents or outdents list items cleanly (including multi-line selections).
-    if (key == Qt::Key_Tab || key == Qt::Key_Backtab) {
+    if (tab) {
         const bool outdent = (key == Qt::Key_Backtab) || (modifiers & Qt::ShiftModifier);
         const int lo = qBound(0, qMin(start, end), document()->characterCount() - 1);
         const int hi = qBound(0, qMax(start, end), document()->characterCount() - 1);
@@ -1100,12 +1166,66 @@ int MarkdownHighlighter::editKey(int position, int start, int end, int key, int 
     return cursor.position();
 }
 
+int MarkdownHighlighter::renumberList(int position) {
+    if (!document() || m_rawMode) return -1;
+    const auto current = document()->findBlock(position);
+    static const QRegularExpression ordered(QStringLiteral(R"(^([ \t]*)([0-9]{1,9})\.[ \t]+)"));
+    const auto item = ordered.match(current.text());
+    if (!item.hasMatch() || current.userState() != 0 || current.blockNumber() <= m_frontMatterEnd) return -1;
+
+    // Renumber siblings only. Deeper list items and indented continuations
+    // belong to their parent and retain their original text.
+    const QString indent = item.captured(1);
+    auto sibling = [&](QTextBlock block, bool forward) {
+        while (block.isValid()) {
+            const auto line = block.text();
+            if (block.userState() != 0 || block.blockNumber() <= m_frontMatterEnd ||
+                line.trimmed().isEmpty() || !line.startsWith(indent)) break;
+            if (!line.at(indent.size()).isSpace()) {
+                if (ordered.match(line).hasMatch()) return block;
+                break;
+            }
+            block = forward ? block.next() : block.previous();
+        }
+        return QTextBlock();
+    };
+    auto first = current;
+    for (;;) {
+        const auto previous = sibling(first.previous(), false);
+        if (!previous.isValid()) break;
+        first = previous;
+    }
+    int number = ordered.match(first.text()).captured(2).toInt();
+    QTextCursor caret(document()), edit(document());
+    caret.setPosition(position);
+    edit.beginEditBlock();
+    for (auto b = sibling(first.next(), true); b.isValid(); b = sibling(b.next(), true)) {
+        const auto digits = ordered.match(b.text()).captured(2);
+        const QString replacement = QString::number(++number);
+        if (digits == replacement) continue;
+        edit.setPosition(b.position() + indent.size());
+        edit.setPosition(edit.position() + digits.size(), QTextCursor::KeepAnchor);
+        edit.insertText(replacement);
+    }
+    edit.endEditBlock();
+    return caret.position();
+}
+
 int MarkdownHighlighter::anchorPosition(const QString &fragment) const {
     if (!document()) return -1;
     QString target = fragment;
     if (target.startsWith(QLatin1Char('#'))) target.remove(0, 1);
     target = QUrl::fromPercentEncoding(target.toUtf8()).trimmed().toLower();
     if (target.isEmpty()) return 0;
+
+    // Resolve only real, rendered footnotes. Escaped text and code have no anchor.
+    if (target.startsWith(QLatin1String("fn-")) || target.startsWith(QLatin1String("fnref-"))) {
+        for (auto block = document()->begin(); block.isValid(); block = block.next()) {
+            for (const auto &range : block.layout()->formats()) {
+                if (range.format.anchorNames().contains(target)) return block.position() + range.start;
+            }
+        }
+    }
 
     static const QRegularExpression headingRe(QStringLiteral(R"(^#{1,6}\s+(.+)$)"));
     QHash<QString, int> seen;
@@ -1506,7 +1626,7 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
                 return;
             }
 
-            const QStringList rawCells = splitTableCells(text);
+            const auto cells = tableCells(text);
             const int colCount = qMax(1, int(table.aligns.size()));
             const int availWidth = qMax(200, m_editorWidth - 16);
             const int cellPadX = 12;
@@ -1522,10 +1642,12 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
             bool rowHasImage = false;
 
             for (int c = 0; c < colCount; ++c) {
-                const QString raw = c < rawCells.size() ? rawCells.at(c) : QString();
+                const Span cell = cells.value(c, Span{int(text.size()), 0});
+                const QString raw = cellText(text, cell);
                 const QString align = c < table.aligns.size() ? table.aligns.at(c) : QStringLiteral("left");
                 const auto imgMatch = raw.contains(QLatin1String("![")) ? standaloneImageExpression().match(raw) : QRegularExpressionMatch();
                 QVariantMap cellMap;
+                cellMap.insert(QStringLiteral("offset"), cellOffset(text, cell));
                 cellMap.insert(QStringLiteral("align"), align);
                 cellMap.insert(QStringLiteral("colWidth"), colWidth);
 
@@ -1728,7 +1850,7 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
     } else if (firstChar == QLatin1Char('[') && text.contains(QLatin1String("]:"))) {
         static const QRegularExpression refDefRe(QStringLiteral(R"(^\s{0,3}\[([^\]]+)\]:\s*<?(\S+?)>?(?:\s+["'(].*["')])?\s*$)"));
         const auto rm = refDefRe.match(text);
-        if (rm.hasMatch()) {
+        if (rm.hasMatch() && !rm.captured(1).startsWith(QLatin1Char('^'))) {
             queueBlockMargin(currentBlock().blockNumber(), 0.0, 0.0);
             QTextCharFormat defFmt = m_codeFormat;
             defFmt.setForeground(m_muted);
@@ -1809,6 +1931,7 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
     queueBlockMargin(currentBlock().blockNumber(), desiredLeftMargin, desiredTextIndent);
 
     static const QRegularExpression linkRe(QStringLiteral(R"(\[([^\]]+)\]\(([^)]+)\))"));
+    static const QRegularExpression footnoteRe(QStringLiteral(R"(\[\^([^\s\[\]]+)\])"));
     static const QRegularExpression refLinkRe(QStringLiteral(R"(\[([^\]]+)\]\[([^\]]*)\])"));
     static const QRegularExpression urlRe(QStringLiteral(R"((https?://[^\s<>()]+|www\.[^\s<>()]+))"));
 
@@ -1895,6 +2018,28 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
                 pos += link.capturedLength();
                 continue;
             }
+            if (rest.startsWith(u"[^")) {
+                const auto note = footnoteRe.match(text, pos, QRegularExpression::NormalMatch, QRegularExpression::AnchorAtOffsetMatchOption);
+                if (note.hasMatch()) {
+                    const int after = note.capturedEnd();
+                    const bool definition = pos <= 3 && text.left(pos).trimmed().isEmpty()
+                        && after < n && text.at(after) == QLatin1Char(':');
+                    const QString id = note.captured(1).toLower();
+                    const QString name = (definition ? QStringLiteral("fn-") : QStringLiteral("fnref-")) + id;
+                    const QString target = (definition ? QStringLiteral("#fnref-") : QStringLiteral("#fn-")) + id;
+                    style.setAnchor(true);
+                    style.setAnchorNames({name});
+                    style.setAnchorHref(target);
+                    style.setForeground(m_accent);
+                    style.setFontUnderline(true);
+                    if (!definition) style.setVerticalAlignment(QTextCharFormat::AlignSuperScript);
+                    mergeSpan(pos + 2, note.capturedLength(1), style);
+                    info->hidden.append({pos, 2});
+                    info->hidden.append({after - 1, 1});
+                    pos = after;
+                    continue;
+                }
+            }
             if (!m_refLinks.isEmpty()) {
                 const auto ref = refLinkRe.match(text, pos, QRegularExpression::NormalMatch, QRegularExpression::AnchorAtOffsetMatchOption);
                 if (ref.hasMatch()) {
@@ -1938,5 +2083,12 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
     const auto hidden = info->hidden;
     info->hidden.clear();
     for (const auto &span : hidden) hide(span.start, span.length);
+    // A marker-only row still needs a normal font ascent and descent. Keep the
+    // final character transparent and narrow without shrinking the line to 1px.
+    if (contentStart == n && n > 0 && (info->decoration == QLatin1String("bullet") || info->decoration == QLatin1String("task"))) {
+        auto spacer = m_hiddenFormat;
+        spacer.clearProperty(QTextFormat::FontPixelSize);
+        setFormat(n - 1, 1, spacer);
+    }
     scheduleDecorationsUpdate();
 }

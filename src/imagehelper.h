@@ -7,6 +7,7 @@
 #include <QSet>
 #include <QSize>
 #include <QTemporaryDir>
+#include <memory>
 
 class QNetworkReply;
 
@@ -45,8 +46,8 @@ private:
     static QSize readImageSizeUncached(const QString &localPath);
     void startRemoteFetch(const QString &url);
 
-    QNetworkAccessManager m_network;
-    QTemporaryDir m_cacheDir;
+    QNetworkAccessManager *m_network = nullptr;
+    std::unique_ptr<QTemporaryDir> m_cacheDir;
     QHash<QString, LocalSizeEntry> m_localSizeCache;
     QHash<QString, QString> m_remoteCache; // remoteUrl -> cached local file path
     QSet<QString> m_remoteFailed;

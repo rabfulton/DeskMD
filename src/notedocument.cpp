@@ -37,8 +37,8 @@ NoteDocument::NoteDocument(const QString &path, const QByteArray &bytes, const Q
         const auto current = m_document.toPlainText();
         if (current == m_observedText) return; // Formatting is not a content edit.
         m_observedText = current;
+        m_contentTitle.reset();
         emit textChanged();
-        emit metadataChanged();
         if (m_loading) return;
         const bool nowDirty = current != m_savedText;
         if (nowDirty != m_dirty) {
@@ -47,6 +47,7 @@ NoteDocument::NoteDocument(const QString &path, const QByteArray &bytes, const Q
         }
         if (m_dirty) m_autosave.start();
         else m_autosave.stop();
+        emit metadataChanged();
     });
 }
 
@@ -59,6 +60,19 @@ QString NoteDocument::directory() const {
 }
 
 QString NoteDocument::title() const {
+    const QString title = contentTitle();
+    if (!title.isEmpty()) return title;
+    const QString base = QFileInfo(m_path).completeBaseName();
+    return base.isEmpty() ? fileName() : base;
+}
+
+QString NoteDocument::contentTitle() const {
+    // The window, sidebar and session share the same result for this revision.
+    if (!m_contentTitle) m_contentTitle = extractTitle();
+    return *m_contentTitle;
+}
+
+QString NoteDocument::extractTitle() const {
     const auto lines = m_observedText.split(QLatin1Char('\n'));
     int startIdx = 0;
     QString fmTitle;
@@ -87,8 +101,7 @@ QString NoteDocument::title() const {
         const QString cleaned = stripMarkdownInline(trimmed);
         if (!cleaned.isEmpty()) return cleaned.left(80);
     }
-    const QString base = QFileInfo(m_path).completeBaseName();
-    return base.isEmpty() ? fileName() : base;
+    return {};
 }
 
 QString NoteDocument::preview() const {

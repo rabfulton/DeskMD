@@ -62,8 +62,10 @@ public:
     QVariantList openFiles() const;
     QVariantList notes() const;
 
+    Q_INVOKABLE void rememberPosition(int cursor, int scrollY);
+    Q_INVOKABLE QPoint readingPosition() const;
     Q_INVOKABLE void attachEditor(QQuickTextDocument *editor);
-    Q_INVOKABLE bool initialize(const QString &directory = QString());
+    Q_INVOKABLE bool initialize(const QString &directory = QString(), const QStringList &initialFiles = {});
     Q_INVOKABLE bool setNotesDirectory(const QString &directory);
     Q_INVOKABLE bool save();
     Q_INVOKABLE bool saveAll();
@@ -100,10 +102,12 @@ signals:
 private:
     bool isInNotesDirectory(const QString &path) const;
     NoteDocument *ensureLoaded(const QString &path);
+    void cacheTitle(const NoteDocument *doc);
     bool activatePath(const QString &path);
     bool fail(const QString &message);
     void clearError();
     void watchFiles();
+    bool refreshPaths(const QStringList &initialFiles);
     void loadSession();
     void saveSession() const;
     void scheduleSaveSession();
@@ -121,8 +125,9 @@ private:
     QStringList m_notePaths;
     QStringList m_openExternalPaths;
     QSet<QString> m_rawPaths;
+    QVariantMap m_cachedTitles;
+    QVariantMap m_readingPositions; // File path -> (cursor offset, vertical scroll in pixels).
     QFileSystemWatcher m_watcher;
-    QSet<QString> m_watchedPaths;
     QTimer m_rescan;
     QTimer m_listRefresh;
     QTimer m_sessionSaveTimer;

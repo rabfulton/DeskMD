@@ -110,6 +110,8 @@ QString NoteEditor::foldSoftBreaks(const QString &raw) {
         if (inCode[i] || inCode[i + 1]) continue;
         const QString a = raw.mid(lines[i].start, lines[i].end - lines[i].start);
         const QString b = raw.mid(lines[i + 1].start, lines[i + 1].end - lines[i + 1].start);
+        // Table rows may omit their outer pipes. Keep adjacent cells on separate lines.
+        if (a.contains(QLatin1Char('|')) && b.contains(QLatin1Char('|'))) continue;
         if (isPlainParagraphLine(a) && !endsWithHardBreak(a) && isPlainParagraphLine(b)) {
             // 1-to-1 replacement: '\n' -> ' ' keeps every character offset identical.
             out[lines[i].end] = QLatin1Char(' ');

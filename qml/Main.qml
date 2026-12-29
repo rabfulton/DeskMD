@@ -5,9 +5,6 @@ import QtQuick.Layouts
 
 ApplicationWindow {
     id: window
-    visible: true
-    width: Settings.windowWidth
-    height: Settings.windowHeight
     minimumWidth: 560
     minimumHeight: 400
     title: (Notes.dirty ? "• " : "") + (Notes.ready ? Notes.currentTitle + " — DeskMD" : "DeskMD")
@@ -29,8 +26,7 @@ ApplicationWindow {
     }
 
     onClosing: function(close) {
-        Settings.windowWidth = window.width
-        Settings.windowHeight = window.height
+        Settings.saveWindow(window)
         if (sidebar.visible) Settings.sidebarWidth = Math.round(sidebar.width)
         Notes.saveAll()
     }
@@ -131,6 +127,10 @@ ApplicationWindow {
         }
         if (Keybindings.matches("strikethrough", event.key, event.modifiers)) {
             editorPane.formatStrike()
+            return true
+        }
+        if (Keybindings.matches("renumber_list", event.key, event.modifiers)) {
+            editorPane.renumberList()
             return true
         }
         if (Keybindings.matches("toggle_task", event.key, event.modifiers)) {
@@ -447,6 +447,8 @@ ApplicationWindow {
     }
 
     Component.onCompleted: {
+        Settings.restoreWindow(window)
+        window.visible = true
         editorPane.focusEditor()
     }
 }

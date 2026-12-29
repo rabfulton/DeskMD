@@ -4,6 +4,7 @@
 #include <QObject>
 #include <QTextDocument>
 #include <QTimer>
+#include <optional>
 
 // One file, one document, one save destination for the document's lifetime.
 // Views forward edits to this document; their layouts remain private.
@@ -17,6 +18,7 @@ public:
     QString fileName() const;
     QString directory() const;
     QString title() const;
+    QString contentTitle() const;
     QString preview() const;
     QDateTime modifiedTime() const { return m_modifiedTime; }
     int wordCount() const;
@@ -32,11 +34,13 @@ signals:
     void errorChanged();
     void metadataChanged();
 private:
+    QString extractTitle() const;
     bool fail(const QString &error, bool conflict = false);
     const QString m_path;
     QTextDocument m_document;
     QByteArray m_diskBytes;
     QString m_savedText, m_observedText, m_error;
+    mutable std::optional<QString> m_contentTitle;
     QDateTime m_modifiedTime;
     bool m_dirty = false;
     bool m_conflict = false;

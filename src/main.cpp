@@ -53,13 +53,10 @@ int main(int argc, char *argv[]) {
     NoteStore notes;
     Keybindings keybindings;
 
-    notes.initialize(settings.notesDirectory());
+    notes.initialize(settings.notesDirectory(), initialFiles);
     QObject::connect(&settings, &AppSettings::notesDirectoryChanged, &notes, [&notes, &settings] {
         notes.setNotesDirectory(settings.notesDirectory());
     });
-    for (const auto &file : initialFiles) {
-        notes.openFile(file);
-    }
 
     qmlRegisterType<MarkdownHighlighter>("DeskMD", 1, 0, "MarkdownHighlighter");
 

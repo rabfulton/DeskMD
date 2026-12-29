@@ -81,6 +81,7 @@ Rectangle {
 
         DesktopFlickable {
             id: listFlick
+            objectName: "sidebarFlick"
             Layout.fillWidth: true
             Layout.fillHeight: true
             contentWidth: width
@@ -89,6 +90,7 @@ Rectangle {
 
             ColumnLayout {
                 id: listColumn
+                objectName: "sidebarRows"
                 width: listFlick.width
                 spacing: 2
 
@@ -96,7 +98,7 @@ Rectangle {
                 Item {
                     Layout.fillWidth: true
                     Layout.preferredHeight: 30
-                    visible: Notes.openFiles.length > 0
+                    visible: openRows.count > 0
 
                     RowLayout {
                         anchors.fill: parent
@@ -125,8 +127,9 @@ Rectangle {
                 }
 
                 Repeater {
-                    model: Notes.openFiles
-                    delegate: Item {
+                    id: openRows
+                    model: root.visible ? Notes.openFiles : []
+                    delegate: Loader {
                         id: openRow
                         required property var modelData
                         Layout.fillWidth: true
@@ -134,9 +137,11 @@ Rectangle {
                         Layout.leftMargin: 6
                         Layout.rightMargin: 6
 
-                        Rectangle {
+                        // Keep only visible cards and a small scrolling buffer alive.
+                        active: y > 0 && y < listFlick.contentY + listFlick.height + 100
+                            && y + height > listFlick.contentY - 100
+                        sourceComponent: Rectangle {
                             id: openCard
-                            anchors.fill: parent
                             radius: root.theme.radius
                             color: openRow.modelData.active ? root.theme.activeBg
                                 : rowHover.hovered ? root.theme.hoverBg : "transparent"
@@ -247,7 +252,7 @@ Rectangle {
                 }
 
                 Rectangle {
-                    visible: Notes.openFiles.length > 0
+                    visible: openRows.count > 0
                     Layout.fillWidth: true
                     Layout.topMargin: 6
                     Layout.bottomMargin: 2
@@ -289,8 +294,9 @@ Rectangle {
                 }
 
                 Repeater {
-                    model: Notes.notes
-                    delegate: Item {
+                    id: noteRows
+                    model: root.visible ? Notes.notes : []
+                    delegate: Loader {
                         id: noteRow
                         required property var modelData
                         Layout.fillWidth: true
@@ -298,8 +304,10 @@ Rectangle {
                         Layout.leftMargin: 6
                         Layout.rightMargin: 6
 
-                        Rectangle {
-                            anchors.fill: parent
+                        // Keep only visible cards and a small scrolling buffer alive.
+                        active: y > 0 && y < listFlick.contentY + listFlick.height + 100
+                            && y + height > listFlick.contentY - 100
+                        sourceComponent: Rectangle {
                             radius: root.theme.radius
                             color: noteRow.modelData.active ? root.theme.activeBg
                                 : noteHover.containsMouse ? root.theme.hoverBg : "transparent"
@@ -407,7 +415,7 @@ Rectangle {
                 }
 
                 Text {
-                    visible: Notes.notes.length === 0 && Notes.openFiles.length === 0
+                    visible: noteRows.count === 0 && openRows.count === 0
                     text: Notes.filterText !== "" ? "No matching notes or files" : "No notes yet"
                     color: root.theme.secondary
                     font.pixelSize: 12

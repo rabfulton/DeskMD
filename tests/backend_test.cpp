@@ -17,6 +17,7 @@
 #include <QQuickTextDocument>
 #include <QQuickWindow>
 #include <QSaveFile>
+#include <QScreen>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -72,6 +73,7 @@ class BackendTest : public QObject {
 
 private slots:
     void initTestCase() {
+        qmlRegisterType<MarkdownHighlighter>("DeskMD", 1, 0, "MarkdownHighlighter");
         QSettings::setDefaultFormat(QSettings::IniFormat);
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_settingsDir.path());
     }
@@ -89,6 +91,54 @@ private slots:
         QCOMPARE(settings.notesDirectory(), settings.defaultNotesDirectory());
         QVERIFY(!settings.loadRemoteImages());
         QVERIFY(settings.sidebarVisible());
+    }
+
+    void windowRestoresNormalSizeAndMaximizedState() {
+        const QSize size(641, 475);
+        {
+            AppSettings settings;
+            QWindow window;
+            settings.restoreWindow(&window);
+            window.resize(size);
+            settings.saveWindow(&window);
+        }
+        {
+            AppSettings settings;
+            QWindow window;
+            settings.restoreWindow(&window);
+            QCOMPARE(window.size(), size);
+            window.setWindowState(Qt::WindowMaximized);
+            window.resize(window.screen()->availableSize());
+            settings.saveWindow(&window);
+        }
+        AppSettings settings;
+        QWindow window;
+        settings.restoreWindow(&window);
+        QCOMPARE(window.windowState(), Qt::WindowMaximized);
+        QCOMPARE(window.size(), size);
+    }
+
+    void windowFitsCurrentScreenAfterMonitorChange() {
+        QSettings stored(QSettings::IniFormat, QSettings::UserScope, "deskmd", "settings");
+        stored.setValue("windowWidth", 30000);
+        stored.setValue("windowHeight", 20000);
+        const QPoint disconnected(32000, 32000);
+        stored.setValue("windowFramePosition", disconnected);
+        stored.setValue("windowFrameExtra", QSize(2, 25));
+        AppSettings settings;
+        QWindow window;
+        window.setMinimumSize(QSize(560, 400));
+        settings.restoreWindow(&window);
+        QVERIFY(window.size().width() <= window.screen()->availableSize().width());
+        QVERIFY(window.size().height() <= window.screen()->availableSize().height());
+        QVERIFY(window.framePosition() != disconnected);
+
+        stored.setValue("windowWidth", 1);
+        stored.setValue("windowHeight", -1);
+        QWindow small;
+        small.setMinimumSize(window.minimumSize());
+        settings.restoreWindow(&small);
+        QCOMPARE(small.size(), small.minimumSize());
     }
 
     void remembersOpenExternalFilesAcrossRestartsUntilClosed() {
@@ -157,6 +207,9 @@ private slots:
         QCOMPARE(store.directory(), dirB);
         QCOMPARE(store.openFiles().size(), 1);
         QCOMPARE(store.notes().size(), 1);
+        // Untouched entries are identified by filename until opened.
+        QCOMPARE(store.notes().first().toMap()["title"].toString(), "second");
+        QVERIFY(store.selectPath(dirB + "/second.md"));
         QCOMPARE(store.notes().first().toMap()["title"].toString(), "Note B");
     }
 
@@ -399,7 +452,6 @@ private slots:
         QVERIFY(notes.initialize(settings.notesDirectory()));
         Keybindings keybindings(dir.filePath("shortcuts.ini"));
 
-        qmlRegisterType<MarkdownHighlighter>("DeskMD", 1, 0, "MarkdownHighlighter");
         QQmlApplicationEngine engine;
         engine.rootContext()->setContextProperty("Settings", &settings);
         engine.rootContext()->setContextProperty("Notes", &notes);
@@ -587,7 +639,6 @@ private slots:
         QVERIFY(notes.openFile(filePath));
         Keybindings keybindings(dir.filePath("shortcuts.ini"));
 
-        qmlRegisterType<MarkdownHighlighter>("DeskMD", 1, 0, "MarkdownHighlighter");
         QQmlApplicationEngine engine;
         engine.rootContext()->setContextProperty("Settings", &settings);
         engine.rootContext()->setContextProperty("Notes", &notes);
@@ -863,7 +914,6 @@ private slots:
             QVERIFY(notes.openFile(extFile));
             Keybindings keybindings(dir.filePath("shortcuts.ini"));
 
-            qmlRegisterType<MarkdownHighlighter>("DeskMD", 1, 0, "MarkdownHighlighter");
             QQmlApplicationEngine engine;
             engine.rootContext()->setContextProperty("Settings", &settings);
             engine.rootContext()->setContextProperty("Notes", &notes);
@@ -1040,6 +1090,323 @@ private slots:
         NoteStore store;
         QVERIFY(store.initialize(dir.path()));
         QCOMPARE(store.currentTitle(), QString("My Spec"));
+    }
+
+    void unopenedNotesStayLazyAcrossSessions() {
+        QTemporaryDir dir;
+        const QString folder = dir.filePath("Notes");
+        const QString dormant = folder + "/dormant.md";
+        const QString first = dir.filePath("first.md");
+        const QString active = dir.filePath("active.md");
+        write(dormant, "# Hidden title\n\nUnopened text");
+        write(first, "# First project");
+        write(active, "# Active project");
+        {
+            NoteStore store;
+            QVERIFY(store.initialize(folder, {first, active}));
+            QCOMPARE(store.currentPath(), active);
+            QCOMPARE(store.openFiles().size(), 2);
+            QCOMPARE(store.notes().first().toMap()["title"].toString(), "dormant");
+            QVERIFY(store.notes().first().toMap()["preview"].toString().isEmpty());
+            store.setFilterText("Unopened");
+            QVERIFY(store.notes().isEmpty());
+            QCOMPARE(store.findChildren<NoteDocument *>().size(), 1);
+            QVERIFY(store.selectPath(dormant));
+            QCOMPARE(store.notes().first().toMap()["title"].toString(), "Hidden title");
+            QVERIFY(store.selectPath(first));
+            QVERIFY(store.selectPath(active));
+        }
+        // Changed on disk while DeskMD was closed. The last known titles
+        // remain searchable until each file is actually selected.
+        write(dormant, "# New title");
+        write(first, "---\ntitle: Updated project\n---\nBody");
+        {
+            NoteStore store;
+            QVERIFY(store.initialize(folder));
+            QCOMPARE(store.currentPath(), active);
+            store.setFilterText("hidden title");
+            QCOMPARE(store.notes().size(), 1);
+            QCOMPARE(store.notes().first().toMap()["title"].toString(), "Hidden title");
+            QVERIFY(store.notes().first().toMap()["preview"].toString().isEmpty());
+            store.setFilterText("First project");
+            QCOMPARE(store.openFiles().size(), 1);
+            QCOMPARE(store.openFiles().first().toMap()["path"].toString(), first);
+            QCOMPARE(store.findChildren<NoteDocument *>().size(), 1);
+            store.setFilterText("");
+            QVERIFY(store.selectPath(dormant));
+            QCOMPARE(store.currentTitle(), "New title");
+            QVERIFY(store.selectPath(first));
+            QCOMPARE(store.currentTitle(), "Updated project");
+            QVERIFY(store.selectPath(active));
+        }
+        NoteStore reopened;
+        QVERIFY(reopened.initialize(folder));
+        QCOMPARE(reopened.notes().first().toMap()["title"].toString(), "New title");
+        reopened.setFilterText("Updated project");
+        QCOMPARE(reopened.openFiles().size(), 1);
+        QCOMPARE(reopened.findChildren<NoteDocument *>().size(), 1);
+    }
+
+    void cachedTitlesFollowSavedEditsAndSidebarMembership() {
+        QTemporaryDir dir;
+        const QString folder = dir.filePath("Notes");
+        const QString note = folder + "/old.md";
+        const QString renamed = folder + "/new.md";
+        const QString external = dir.filePath("README.md");
+        const QString active = dir.filePath("active.md");
+        write(note, "# Original");
+        write(external, "# Project");
+        write(active, "# Active");
+        {
+            NoteStore store;
+            QVERIFY(store.initialize(folder));
+            replaceText(store, "# Edited title\n\nPrivate preview");
+            QVERIFY(store.openFile(external));
+            QVERIFY(store.openFile(active));
+        }
+        {
+            NoteStore store;
+            QVERIFY(store.initialize(folder));
+            QVERIFY(store.renameNote(note, "new"));
+            QCOMPARE(store.notes().first().toMap()["title"].toString(), "Edited title");
+            QCOMPARE(store.findChildren<NoteDocument *>().size(), 1);
+            QVERIFY(store.closeOpenFile(external));
+            QVERIFY(store.deleteNote(renamed));
+        }
+        QSettings session(QSettings::IniFormat, QSettings::UserScope, "deskmd", "session");
+        const auto titles = session.value("cachedTitles").toMap();
+        QCOMPARE(titles.size(), 1);
+        QCOMPARE(titles.value(active).toString(), "Active");
+    }
+
+    void readingPositionRestoresCaretAndIndependentScroll() {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("long.md");
+        const QByteArray body = QByteArray("An ordinary paragraph.\n\n").repeated(200);
+        write(path, body);
+        for (int pass = 0; pass < 2; ++pass) {
+            AppSettings settings;
+            settings.setNotesDirectory(dir.path());
+            NoteStore notes;
+            QVERIFY(notes.initialize(dir.path()));
+            Keybindings keys(dir.filePath("shortcuts.ini"));
+            QQmlApplicationEngine engine;
+            engine.rootContext()->setContextProperty("Settings", &settings);
+            engine.rootContext()->setContextProperty("Notes", &notes);
+            engine.rootContext()->setContextProperty("Keybindings", &keys);
+            engine.rootContext()->setContextProperty("AppVersion", "test");
+            engine.load(QUrl("qrc:/qml/Main.qml"));
+            QVERIFY(!engine.rootObjects().isEmpty());
+            auto *window = engine.rootObjects().first();
+            auto *editor = window->findChild<QQuickItem *>("noteEditor");
+            auto *flick = window->findChild<QQuickItem *>("editorFlick");
+            QVERIFY(editor && flick);
+            QCoreApplication::processEvents();
+            if (!pass) {
+                editor->setProperty("cursorPosition", 5);
+                flick->setProperty("contentY", 1250);
+                QCOMPARE(notes.readingPosition(), QPoint(5, 1250));
+                QVERIFY(notes.newNote("Another"));
+                QCoreApplication::processEvents();
+                QCOMPARE(editor->property("cursorPosition").toInt(), 0);
+                QCOMPARE(flick->property("contentY").toInt(), 0);
+                QVERIFY(notes.selectPath(path));
+            }
+            QTest::qWait(100); // Includes the editor's deferred resize and rehighlight.
+            QCOMPARE(notes.currentPath(), path);
+            QCOMPARE(editor->property("cursorPosition").toInt(), 5);
+            QCOMPARE(flick->property("contentY").toInt(), 1250);
+            QVERIFY(!notes.dirty());
+        }
+        QCOMPARE(read(path), body);
+        NoteStore store;
+        QVERIFY(store.initialize(dir.path()));
+        QVERIFY(store.renameNote(path, "renamed"));
+        QCOMPARE(store.readingPosition(), QPoint(5, 1250));
+        QVERIFY(store.deleteCurrent());
+        QCOMPARE(store.readingPosition(), QPoint());
+    }
+
+    void liveSidebarAndTableEditing() {
+        QTemporaryDir dir;
+        for (int i = 0; i < 100; ++i) write(dir.filePath(QString::number(i) + ".md"), "# Another note");
+        const auto active = dir.filePath("table.md");
+        const QByteArray table = "| A | B |\n| --- | --- |\n| C | D |";
+        write(active, table);
+        AppSettings settings;
+        settings.setNotesDirectory(dir.path());
+        NoteStore notes;
+        Keybindings keys(dir.filePath("shortcuts.ini"));
+        QElapsedTimer startup;
+        startup.start();
+        QVERIFY(notes.initialize(dir.path(), {active}));
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("Settings", &settings);
+        engine.rootContext()->setContextProperty("Notes", &notes);
+        engine.rootContext()->setContextProperty("Keybindings", &keys);
+        engine.rootContext()->setContextProperty("AppVersion", "test");
+        engine.load(QUrl("qrc:/qml/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QSignalSpy frame(window, &QQuickWindow::frameSwapped);
+        QVERIFY(frame.wait(5000));
+        qInfo() << "101 notes, initialize to first frame (ms):" << startup.elapsed();
+        auto *sidebar = window->findChild<QQuickItem *>("sidebarFlick");
+        QVERIFY(sidebar);
+        auto *rows = sidebar->findChild<QQuickItem *>("sidebarRows");
+        QVERIFY(rows);
+        auto cards = [&] {
+            QList<QQuickItem *> items;
+            for (auto *row : rows->childItems()) {
+                if (row->property("active").toBool() && !row->childItems().isEmpty()) items.append(row);
+            }
+            return items;
+        };
+        QVERIFY(!cards().isEmpty());
+        QVERIFY(cards().size() < 40);
+        auto *first = cards().first();
+        sidebar->setProperty("contentY", sidebar->property("contentHeight").toReal() - sidebar->height());
+        QCoreApplication::processEvents();
+        QVERIFY(!cards().isEmpty());
+        QVERIFY(cards().size() < 40);
+        QVERIFY(!cards().contains(first));
+        QCOMPARE(notes.findChildren<NoteDocument *>().size(), 1);
+
+        auto *editor = window->findChild<QQuickItem *>("noteEditor");
+        QVERIFY(editor);
+        editor->forceActiveFocus();
+        editor->setProperty("cursorPosition", 2);
+        QTest::keyClick(window, Qt::Key_Tab);
+        QCOMPARE(editor->property("cursorPosition").toInt(), 6);
+        QTest::keyClick(window, Qt::Key_Tab);
+        QCOMPARE(editor->property("cursorPosition").toInt(), table.indexOf('C'));
+        QTest::keyClick(window, Qt::Key_Return);
+        QCOMPARE(notes.text(), QString::fromUtf8(table) + "\n|  |  |");
+        QTest::keyClick(window, Qt::Key_Return);
+        QCOMPARE(notes.text(), QString::fromUtf8(table) + "\n");
+        auto *renderer = window->findChild<MarkdownHighlighter *>();
+        QVERIFY(renderer);
+        QTRY_COMPARE_WITH_TIMEOUT(renderer->tableRows().size(), 2, 500);
+        const auto cells = renderer->tableRows().first().toMap()["cells"].toList();
+        QCOMPARE(cells.at(1).toMap()["offset"].toInt(), 6);
+
+        const QString numbered = "1. First\n1. Next\n1. Last";
+        replaceText(notes, numbered);
+        QCoreApplication::processEvents();
+        editor->setProperty("cursorPosition", 4);
+        QTest::keyClick(window, Qt::Key_R, Qt::ControlModifier | Qt::ShiftModifier);
+        QCoreApplication::processEvents();
+        QCOMPARE(notes.text(), "1. First\n2. Next\n3. Last");
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(notes.text(), numbered);
+    }
+
+    void emptyMarkersReserveFullLineBeforeHeading() {
+        for (const QString prefix : {QString("- "), QString("- [ ] "), QString("  * [ ] ")}) {
+            QTextDocument doc;
+            QFont font = doc.defaultFont();
+            font.setPixelSize(18);
+            doc.setDefaultFont(font);
+            doc.setTextWidth(400);
+            doc.setPlainText(prefix + "first\n# Heading\nFollowing text");
+            MarkdownHighlighter hl;
+            hl.setFontSize(18);
+            hl.setDocument(&doc);
+            hl.rehighlight();
+            QCoreApplication::processEvents();
+            const int end = doc.firstBlock().length() - 1;
+            const int pos = hl.editKey(end, end, end, Qt::Key_Return);
+            QCOMPARE(pos, end + 1 + prefix.size());
+            QCoreApplication::processEvents();
+            auto *layout = doc.documentLayout();
+            auto rect = [&](int i) { return layout->blockBoundingRect(doc.findBlockByNumber(i)); };
+            QVERIFY(rect(1).height() >= rect(0).height() - 1);
+            const qreal headingY = rect(2).y();
+            QVERIFY(headingY >= rect(1).bottom() - 1);
+            QTextCursor cursor(&doc);
+            cursor.setPosition(pos);
+            cursor.insertText("a");
+            QCoreApplication::processEvents();
+            QVERIFY(qAbs(rect(2).y() - headingY) < 1);
+        }
+    }
+
+    void tableKeysSkipSyntaxAndUndoRowEdits() {
+        QTextDocument doc;
+        const QString source = "| A | B |\n| --- | :---: |\n| a\\|b | `x|y` |\n# Below";
+        doc.setPlainText(source);
+        MarkdownHighlighter hl;
+        hl.setDocument(&doc);
+        hl.rehighlight();
+        auto key = [&](int pos, int key) { return hl.editKey(pos, pos, pos, key); };
+        const int second = source.indexOf("B");
+        const int body = source.indexOf("a\\");
+        const int code = source.indexOf("`x");
+        QCOMPARE(key(2, Qt::Key_Tab), second);
+        QCOMPARE(key(second, Qt::Key_Tab), body);
+        QCOMPARE(key(body, Qt::Key_Backtab), second);
+        QCOMPARE(key(body, Qt::Key_Tab), code);
+        QCOMPARE(key(code, Qt::Key_Backtab), body);
+        QCOMPARE(doc.toPlainText(), source);
+        const int row = key(code, Qt::Key_Return);
+        QCOMPARE(doc.findBlock(row).text(), "|  |  |");
+        QCOMPARE(row, doc.findBlock(row).position() + 2);
+        QCOMPARE(key(row, Qt::Key_Tab), row + 3);
+        const int after = key(row, Qt::Key_Return);
+        QCOMPARE(doc.findBlock(after).text(), "");
+        QCOMPARE(doc.findBlock(after).next().text(), "# Below");
+        doc.undo();
+        QCOMPARE(doc.findBlock(row).text(), "|  |  |");
+        doc.undo();
+        QCOMPARE(doc.toPlainText(), source);
+        const int middle = key(second, Qt::Key_Return);
+        const int exit = key(middle, Qt::Key_Return);
+        QCOMPARE(doc.findBlock(exit).text(), "");
+        QCOMPARE(doc.toPlainText(), QString(source).replace("\n# Below", "\n\n# Below"));
+        doc.undo();
+        doc.undo();
+        QCOMPARE(doc.toPlainText(), source);
+        hl.setRawMode(true);
+        QCOMPARE(key(2, Qt::Key_Tab), -1);
+        QCOMPARE(key(2, Qt::Key_Return), -1);
+    }
+
+    void renumberRespectsNestedListsAndUndo() {
+        QTextDocument doc;
+        const QString source = "7. First\n  1. nested\n  4. keep\n24. Next\n1. End\n\n8. Separate\n```\n3. code\n1. code\n```";
+        doc.setPlainText(source);
+        MarkdownHighlighter hl;
+        hl.setDocument(&doc);
+        hl.rehighlight();
+        const int pos = hl.renumberList(source.indexOf("End"));
+        QCOMPARE(doc.toPlainText(), QString(source).replace("24. Next", "8. Next").replace("1. End", "9. End"));
+        QCOMPARE(pos, doc.toPlainText().indexOf("End"));
+        doc.undo();
+        QCOMPARE(doc.toPlainText(), source);
+        QCOMPARE(hl.renumberList(source.indexOf("3. code")), -1);
+        hl.setRawMode(true);
+        QCOMPARE(hl.renumberList(0), -1);
+    }
+
+    void footnotesJumpBothWaysAndLeaveSourceAlone() {
+        QTextDocument doc;
+        const QString text = "See [^1] and [^named].\n\n`[^named]` and \\[^named]\n\n[^1]: One\n[^named]: See **this**.";
+        doc.setPlainText(text);
+        MarkdownHighlighter hl;
+        hl.setDocument(&doc);
+        hl.rehighlight();
+        const int ref = text.indexOf("named");
+        const int definition = text.lastIndexOf("named");
+        QCOMPARE(hl.linkAt(ref), "#fn-named");
+        QCOMPARE(hl.anchorPosition(hl.linkAt(ref)), definition);
+        QCOMPARE(hl.anchorPosition(hl.linkAt(definition)), ref);
+        QCOMPARE(styleAt(doc, text.indexOf("1")).verticalAlignment(), QTextCharFormat::AlignSuperScript);
+        QCOMPARE(styleAt(doc, text.indexOf("this")).fontWeight(), int(QFont::Bold));
+        QVERIFY(hl.linkAt(text.indexOf("`[^") + 3).isEmpty());
+        QVERIFY(hl.linkAt(text.indexOf("\\[^") + 3).isEmpty());
+        QCOMPARE(doc.toPlainText(), text);
+        QVERIFY(!doc.isUndoAvailable());
     }
 
     void referenceStyleLinksResolveAndRender() {

@@ -44,72 +44,6 @@ bool ensureDirectory(const QString &path) {
     return QDir().mkpath(path);
 }
 
-QString readQuickMeta(const QString &path, QString *outPreview) {
-    QFile f(path);
-    if (!f.open(QIODevice::ReadOnly)) {
-        if (outPreview) outPreview->clear();
-        return QFileInfo(path).completeBaseName();
-    }
-    const QByteArray sample = f.read(4096);
-    QStringDecoder decoder(QStringDecoder::Utf8);
-    const QString text = decoder(sample);
-    if (decoder.hasError()) {
-        if (outPreview) outPreview->clear();
-        return QFileInfo(path).completeBaseName();
-    }
-    static const QRegularExpression headingRe(QStringLiteral(R"(^#{1,6}\s+)"));
-    static const QRegularExpression taskRe(QStringLiteral(R"(^[-*+]\s+\[[ xX]\]\s+)"));
-    static const QRegularExpression listRe(QStringLiteral(R"(^(?:[-*+]|\d+\.)\s+)"));
-    static const QRegularExpression quoteRe(QStringLiteral(R"(^>\s+)"));
-    static const QRegularExpression linkRe(QStringLiteral(R"(\[([^\]]+)\]\([^)]+\))"));
-    static const QRegularExpression wrapRe(QStringLiteral(R"([*_~`]+)"));
-
-    QString title;
-    QString preview;
-    const auto lines = text.split(QLatin1Char('\n'));
-    int startIdx = 0;
-    if (!lines.isEmpty() && lines[0].trimmed() == QLatin1String("---")) {
-        for (int i = 1; i < lines.size(); ++i) {
-            const QString t = lines[i].trimmed();
-            if (t == QLatin1String("---") || t == QLatin1String("...")) {
-                startIdx = i + 1;
-                break;
-            }
-            if (title.isEmpty() && t.startsWith(QLatin1String("title:"), Qt::CaseInsensitive)) {
-                QString v = t.mid(6).trimmed();
-                if ((v.startsWith(QLatin1Char('"')) && v.endsWith(QLatin1Char('"'))) ||
-                    (v.startsWith(QLatin1Char('\'')) && v.endsWith(QLatin1Char('\'')))) {
-                    if (v.size() >= 2) v = v.mid(1, v.size() - 2);
-                }
-                title = v.trimmed().left(80);
-            }
-        }
-    }
-    for (int i = startIdx; i < lines.size(); ++i) {
-        const QString trimmed = lines[i].trimmed();
-        if (trimmed.isEmpty() || trimmed.startsWith(QLatin1String("---")) || trimmed.startsWith(QLatin1String("```"))) {
-            continue;
-        }
-        QString cleaned = trimmed;
-        cleaned.remove(headingRe);
-        cleaned.remove(taskRe);
-        cleaned.remove(listRe);
-        cleaned.remove(quoteRe);
-        cleaned.replace(linkRe, QStringLiteral("\\1"));
-        cleaned.remove(wrapRe);
-        cleaned = cleaned.simplified();
-        if (cleaned.isEmpty()) continue;
-        if (title.isEmpty()) {
-            title = cleaned.left(80);
-        } else {
-            preview = cleaned.left(96);
-            break;
-        }
-    }
-    if (outPreview) *outPreview = preview;
-    return title.isEmpty() ? QFileInfo(path).completeBaseName() : title;
-}
-
 QString sanitizeFileName(QString name) {
     name = name.trimmed();
     name.replace(QRegularExpression(QStringLiteral(R"([/\\:*?"<>|])")), QStringLiteral("-"));
@@ -241,23 +175,25 @@ QVariantMap NoteStore::entryForPath(const QString &path, bool external) const {
     QString title;
     QString preview;
     bool dirty = false;
-    bool missing = !QFileInfo::exists(path);
+    const QFileInfo file(path);
+    const bool missing = !file.exists();
     QDateTime modified;
     if (doc) {
         title = doc->title();
         preview = doc->preview();
         dirty = doc->dirty();
         modified = doc->modifiedTime();
-    } else if (!missing) {
-        title = readQuickMeta(path, &preview);
-        modified = QFileInfo(path).lastModified();
     } else {
-        title = QFileInfo(path).fileName();
+        // Use the last known title even after an external edit. Opening the
+        // file refreshes it without reading dormant notes during startup.
+        title = m_cachedTitles.value(path).toString();
+        if (title.isEmpty()) title = missing ? file.fileName() : file.completeBaseName();
+        if (!missing) modified = file.lastModified();
     }
 
     QVariantMap item;
     item.insert(QStringLiteral("path"), path);
-    item.insert(QStringLiteral("name"), QFileInfo(path).fileName());
+    item.insert(QStringLiteral("name"), file.fileName());
     item.insert(QStringLiteral("title"), title);
     item.insert(QStringLiteral("preview"), preview);
     item.insert(QStringLiteral("folder"), displayFolder(path));
@@ -305,12 +241,26 @@ void NoteStore::loadSession() {
             m_openExternalPaths.append(normalized);
         }
     }
+    m_cachedTitles = session.value(QStringLiteral("cachedTitles")).toMap();
+    m_readingPositions = session.value(QStringLiteral("readingPositions")).toMap();
     const QStringList savedRaw = session.value(QStringLiteral("rawFiles")).toStringList();
     m_rawPaths.clear();
     for (const auto &raw : savedRaw) {
         const QString normalized = normalizeLocalPath(raw);
         if (!normalized.isEmpty()) m_rawPaths.insert(normalized);
     }
+}
+
+void NoteStore::rememberPosition(int cursor, int scrollY) {
+    if (!m_current) return;
+    // Keep scrolling and typing in memory. The normal session save handles disk I/O.
+    const QPoint position(qMax(0, cursor), qMax(0, scrollY));
+    if (position.isNull()) m_readingPositions.remove(currentPath());
+    else m_readingPositions.insert(currentPath(), position);
+}
+
+QPoint NoteStore::readingPosition() const {
+    return m_readingPositions.value(currentPath()).toPoint();
 }
 
 void NoteStore::scheduleSaveSession() {
@@ -328,13 +278,15 @@ void NoteStore::saveSession() const {
     }
     trackedRaw.sort();
     session.setValue(QStringLiteral("rawFiles"), trackedRaw);
+    session.setValue(QStringLiteral("cachedTitles"), m_cachedTitles);
+    session.setValue(QStringLiteral("readingPositions"), m_readingPositions);
     if (m_current) {
         session.setValue(QStringLiteral("lastActivePath"), m_current->path());
     }
     session.sync();
 }
 
-bool NoteStore::initialize(const QString &directory) {
+bool NoteStore::initialize(const QString &directory, const QStringList &initialFiles) {
     QString path = directory.isEmpty() ? defaultDocumentsNotesDir() : normalizeLocalPath(directory);
     if (path.isEmpty() || !QDir::isAbsolutePath(path)) {
         return fail(QStringLiteral("Notes directory must be an absolute path."));
@@ -345,7 +297,11 @@ bool NoteStore::initialize(const QString &directory) {
     m_directory = path;
     emit directoryChanged();
     loadSession();
-    return refresh();
+    const bool ready = refreshPaths(initialFiles);
+    if (!initialFiles.isEmpty() && !QFileInfo(normalizeLocalPath(initialFiles.last())).isFile()) {
+        return fail(QStringLiteral("File does not exist: ") + initialFiles.last());
+    }
+    return ready;
 }
 
 bool NoteStore::setNotesDirectory(const QString &directory) {
@@ -391,10 +347,9 @@ void NoteStore::watchFiles() {
         const QString parent = QFileInfo(m_directory).absolutePath();
         if (QFile::exists(parent)) desired.insert(parent);
     }
-    for (const auto &path : m_notePaths) {
-        if (QFile::exists(path)) desired.insert(path);
-    }
-    for (const auto &path : m_openExternalPaths) {
+    // Only the active buffer needs live reload. Other files are read on selection.
+    if (m_current) {
+        const QString path = currentPath();
         if (QFile::exists(path)) desired.insert(path);
         const QString parent = QFileInfo(path).absolutePath();
         if (QFile::exists(parent)) desired.insert(parent);
@@ -411,12 +366,26 @@ void NoteStore::watchFiles() {
     if (!toRemove.isEmpty()) m_watcher.removePaths(toRemove);
     const auto toAdd = (desired - active).values();
     if (!toAdd.isEmpty()) m_watcher.addPaths(toAdd);
-    m_watchedPaths = desired;
+}
+
+void NoteStore::cacheTitle(const NoteDocument *doc) {
+    // Only persist titles from a successful load or save. A filename fallback
+    // should follow a rename, so leave it out of the cache.
+    if (doc->dirty()) return;
+    const QString title = doc->contentTitle();
+    const QString &path = doc->path();
+    if (title == m_cachedTitles.value(path).toString()) return;
+    if (title.isEmpty()) m_cachedTitles.remove(path);
+    else m_cachedTitles.insert(path, title);
+    scheduleSaveSession();
 }
 
 NoteDocument *NoteStore::ensureLoaded(const QString &path) {
     if (auto *existing = m_documents.value(path)) {
-        existing->reload(false);
+        if (!existing->reload(false)) {
+            fail(existing->error());
+            return nullptr;
+        }
         return existing;
     }
     QFile file(path);
@@ -437,6 +406,7 @@ NoteDocument *NoteStore::ensureLoaded(const QString &path) {
     }
     auto *doc = new NoteDocument(path, bytes, content, this);
     m_documents.insert(path, doc);
+    cacheTitle(doc);
     connect(doc, &NoteDocument::textChanged, this, [this, doc] {
         if (doc == m_current) {
             emit textChanged();
@@ -451,6 +421,7 @@ NoteDocument *NoteStore::ensureLoaded(const QString &path) {
         if (doc == m_current) emit errorChanged();
     });
     connect(doc, &NoteDocument::metadataChanged, this, [this, doc] {
+        cacheTitle(doc);
         if (doc == m_current) {
             emit statsChanged();
         }
@@ -463,6 +434,7 @@ bool NoteStore::activatePath(const QString &path) {
     auto *doc = ensureLoaded(path);
     if (!doc) return false;
     m_current = doc;
+    watchFiles();
     clearError();
     scheduleSaveSession();
     emit currentChanged();
@@ -475,13 +447,17 @@ bool NoteStore::activatePath(const QString &path) {
 }
 
 bool NoteStore::refresh() {
+    return refreshPaths({});
+}
+
+bool NoteStore::refreshPaths(const QStringList &initialFiles) {
     if (m_directory.isEmpty()) return false;
     if (!QDir(m_directory).exists()) {
         return fail(QStringLiteral("The notes directory is unavailable: ") + m_directory);
     }
 
     const QString selected = currentPath();
-    auto entries = QDir(m_directory).entryInfoList({QStringLiteral("*.md"), QStringLiteral("*.markdown")}, QDir::Files, QDir::Name);
+    auto entries = QDir(m_directory).entryInfoList({QStringLiteral("*.md"), QStringLiteral("*.markdown")}, QDir::Files, QDir::Unsorted);
     auto sortKey = [](const QFileInfo &file) {
         return file.lastModified();
     };
@@ -505,23 +481,32 @@ bool NoteStore::refresh() {
 
     m_notePaths = newNotePaths;
 
-    // Reload clean cached documents whose files changed on disk.
-    for (auto it = m_documents.begin(); it != m_documents.end(); ++it) {
-        if (QFileInfo::exists(it.key())) {
-            it.value()->reload(false);
-        }
+    // A launch with explicit paths should never read the previous session's
+    // active document first. Only open the final requested file in the editor.
+    QString requested;
+    for (const auto &file : initialFiles) {
+        const QString path = normalizeLocalPath(file);
+        if (!QFileInfo(path).isFile()) continue;
+        auto &paths = isInNotesDirectory(path) ? m_notePaths : m_openExternalPaths;
+        if (!paths.contains(path)) paths.prepend(path);
+        requested = path;
     }
 
-    // Prune raw-mode flags for files no longer tracked in the sidebar.
-    const QStringList tracked = orderedPaths();
+    // Only keep per-file state for documents still in the sidebar.
+    const auto all = orderedPaths();
+    const QSet<QString> tracked(all.cbegin(), all.cend());
+    m_cachedTitles.removeIf([&tracked](auto it) { return !tracked.contains(it.key()); });
+    for (auto it = m_readingPositions.begin(); it != m_readingPositions.end();) {
+        if (!tracked.contains(it.key())) it = m_readingPositions.erase(it);
+        else ++it;
+    }
     for (auto it = m_rawPaths.begin(); it != m_rawPaths.end();) {
         if (!tracked.contains(*it)) it = m_rawPaths.erase(it);
         else ++it;
     }
 
+    if (!requested.isEmpty()) return activatePath(requested);
     watchFiles();
-
-    const QStringList all = orderedPaths();
     if (all.isEmpty()) {
         m_current = nullptr;
         emit listChanged();
@@ -633,7 +618,6 @@ bool NoteStore::newNote(const QString &title) {
     file.close();
 
     m_notePaths.prepend(fullPath);
-    watchFiles();
     return activatePath(fullPath);
 }
 
@@ -650,7 +634,6 @@ bool NoteStore::openFile(const QString &pathOrUrl) {
     } else if (!m_openExternalPaths.contains(path)) {
         m_openExternalPaths.prepend(path);
     }
-    watchFiles();
     const bool ok = activatePath(path);
     if (!ok && !isInNotesDirectory(path)) {
         m_openExternalPaths.removeAll(path);
@@ -674,6 +657,8 @@ bool NoteStore::closeOpenFile(const QString &path, bool force) {
     const bool wasActive = (m_current && m_current->path() == normalized);
     m_openExternalPaths.removeAt(idx);
     m_rawPaths.remove(normalized);
+    m_cachedTitles.remove(normalized);
+    m_readingPositions.remove(normalized);
     if (auto *doc = m_documents.take(normalized)) {
         if (m_current == doc) m_current = nullptr;
         doc->deleteLater();
@@ -757,6 +742,12 @@ bool NoteStore::renameNote(const QString &path, const QString &newName) {
         if (m_current == oldDoc) m_current = nullptr;
         oldDoc->deleteLater();
     }
+    if (m_cachedTitles.contains(normalized)) {
+        m_cachedTitles.insert(target, m_cachedTitles.take(normalized));
+    }
+    if (m_readingPositions.contains(normalized)) {
+        m_readingPositions.insert(target, m_readingPositions.take(normalized));
+    }
     if (m_rawPaths.remove(normalized)) {
         m_rawPaths.insert(target);
     }
@@ -795,6 +786,8 @@ bool NoteStore::deleteNote(const QString &path) {
     const int idx = m_notePaths.indexOf(normalized);
     if (idx >= 0) m_notePaths.removeAt(idx);
     m_rawPaths.remove(normalized);
+    m_cachedTitles.remove(normalized);
+    m_readingPositions.remove(normalized);
     if (auto *oldDoc = m_documents.take(normalized)) {
         if (m_current == oldDoc) m_current = nullptr;
         oldDoc->deleteLater();

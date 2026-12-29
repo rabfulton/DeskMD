@@ -95,7 +95,6 @@ void ImageHelper::cancelRemoteFetches() {
 
 void ImageHelper::startRemoteFetch(const QString &url) {
     if (m_inflight.contains(url) || m_remoteCache.contains(url) || m_remoteFailed.contains(url)) return;
-    if (!m_cacheDir.isValid()) return;
     if (m_remoteCache.size() >= kMaxRemoteCacheEntries) return;
 
     const QUrl parsed(url);
@@ -104,13 +103,17 @@ void ImageHelper::startRemoteFetch(const QString &url) {
         return;
     }
 
+    if (!m_cacheDir) m_cacheDir = std::make_unique<QTemporaryDir>();
+    if (!m_cacheDir->isValid()) return;
+    if (!m_network) m_network = new QNetworkAccessManager(this);
+
     QNetworkRequest request(parsed);
     request.setTransferTimeout(kRemoteTimeoutMs);
     request.setMaximumRedirectsAllowed(5);
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("DeskMD/1.0"));
 
-    QNetworkReply *reply = m_network.get(request);
+    QNetworkReply *reply = m_network->get(request);
     m_inflight.insert(url, reply);
 
     connect(reply, &QNetworkReply::downloadProgress, this, [reply](qint64 received, qint64 total) {
@@ -138,7 +141,7 @@ void ImageHelper::startRemoteFetch(const QString &url) {
         const QByteArray hash = QCryptographicHash::hash(url.toUtf8(), QCryptographicHash::Sha256).toHex().left(16);
         QString ext = QFileInfo(QUrl(url).path()).suffix().toLower();
         if (ext.isEmpty() || ext.size() > 5) ext = QStringLiteral("img");
-        const QString cachedPath = m_cacheDir.filePath(QString::fromLatin1(hash) + QLatin1Char('.') + ext);
+        const QString cachedPath = m_cacheDir->filePath(QString::fromLatin1(hash) + QLatin1Char('.') + ext);
         QFile out(cachedPath);
         if (!out.open(QIODevice::WriteOnly) || out.write(bytes) != bytes.size()) {
             m_remoteFailed.insert(url);

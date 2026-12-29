@@ -2,6 +2,8 @@
 
 #include <QObject>
 #include <QString>
+#include <QWindow>
+#include <optional>
 
 class AppSettings : public QObject {
     Q_OBJECT
@@ -13,8 +15,6 @@ class AppSettings : public QObject {
     Q_PROPERTY(bool loadRemoteImages READ loadRemoteImages WRITE setLoadRemoteImages NOTIFY changed)
     Q_PROPERTY(bool sidebarVisible READ sidebarVisible WRITE setSidebarVisible NOTIFY changed)
     Q_PROPERTY(int sidebarWidth READ sidebarWidth WRITE setSidebarWidth NOTIFY changed)
-    Q_PROPERTY(int windowWidth READ windowWidth WRITE setWindowWidth NOTIFY changed)
-    Q_PROPERTY(int windowHeight READ windowHeight WRITE setWindowHeight NOTIFY changed)
     Q_PROPERTY(bool showToolbar READ showToolbar WRITE setShowToolbar NOTIFY changed)
     Q_PROPERTY(bool confirmDelete READ confirmDelete WRITE setConfirmDelete NOTIFY changed)
 public:
@@ -42,11 +42,8 @@ public:
     int sidebarWidth() const { return m_sidebarWidth; }
     void setSidebarWidth(int width);
 
-    int windowWidth() const { return m_windowWidth; }
-    void setWindowWidth(int width);
-
-    int windowHeight() const { return m_windowHeight; }
-    void setWindowHeight(int height);
+    Q_INVOKABLE void restoreWindow(QWindow *window);
+    Q_INVOKABLE void saveWindow(QWindow *window);
 
     bool showToolbar() const { return m_showToolbar; }
     void setShowToolbar(bool visible);
@@ -65,6 +62,7 @@ signals:
 
 private:
     void save();
+    void rememberNormalGeometry(QWindow *window);
     QString m_notesDirectory;
     int m_fontSize = 15;
     QString m_themeMode = QStringLiteral("system");
@@ -72,8 +70,9 @@ private:
     bool m_loadRemoteImages = false;
     bool m_sidebarVisible = true;
     int m_sidebarWidth = 260;
-    int m_windowWidth = 1080;
-    int m_windowHeight = 720;
+    QSize m_windowSize;
+    std::optional<QPoint> m_framePosition;
+    QSize m_frameExtra{0, 0};
     bool m_showToolbar = true;
     bool m_confirmDelete = true;
 };

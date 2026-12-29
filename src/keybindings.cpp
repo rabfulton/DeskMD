@@ -26,6 +26,7 @@ const QVariantMap defaults{
     {QStringLiteral("link"), QStringLiteral("Ctrl+K")},
     {QStringLiteral("inline_code"), QStringLiteral("Ctrl+E")},
     {QStringLiteral("strikethrough"), QStringLiteral("Ctrl+Shift+X")},
+    {QStringLiteral("renumber_list"), QStringLiteral("Ctrl+Shift+R")},
     {QStringLiteral("toggle_task"), QStringLiteral("Ctrl+Shift+T")},
     {QStringLiteral("zoom_in"), QStringLiteral("Ctrl+=")},
     {QStringLiteral("zoom_out"), QStringLiteral("Ctrl+-")},
