@@ -1693,6 +1693,33 @@ private slots:
         QVERIFY(saved.contains("server.\n  Selecting **This computer**"));
         QVERIFY(saved.contains("When you\n  restart LinFXP"));
     }
+
+    void inlineImageSpacerMatchesRenderedImageHeightWithoutExtraGap() {
+        QTemporaryDir dir;
+        writeTestPng(dir.filePath("screenshots/tall.png"), 1200, 800);
+
+        QTextDocument doc;
+        doc.setTextWidth(760);
+        const QString source = "# Title\n\n![Shot](screenshots/tall.png)\n\nNext paragraph";
+        doc.setPlainText(source);
+
+        MarkdownHighlighter hl;
+        hl.setDocument(&doc);
+        hl.setDocumentDirectory(dir.path());
+        hl.setEditorWidth(760);
+        hl.setCursorPosition(0);
+        hl.rehighlight();
+        QCoreApplication::processEvents();
+
+        QCOMPARE(hl.images().size(), 1);
+        const int dispH = hl.images().first().toMap()["displayHeight"].toInt();
+        QVERIFY(dispH >= 400);
+
+        const qreal blockH = doc.documentLayout()->blockBoundingRect(doc.findBlockByNumber(2)).height();
+        // Laid-out block height must closely track displayHeight + 8 (not 1.36x taller due to font ascent+descent).
+        QVERIFY2(blockH >= dispH + 4 && blockH <= dispH + 20,
+            qPrintable(QStringLiteral("Image block height %1px did not match displayHeight %2px (+8px)").arg(blockH).arg(dispH)));
+    }
 };
 
 QTEST_MAIN(BackendTest)

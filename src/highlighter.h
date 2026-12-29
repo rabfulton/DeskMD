@@ -201,6 +201,7 @@ private:
     DecorationBuckets computeBuckets() const;
     void rehighlightTableAround(const QTextBlock &block);
     void refreshDocumentMeta();
+    int spacerPixelSizeForHeight(int targetPx) const;
     MermaidHelper::ThemePalette mermaidPalette() const;
     int frontMatterEndBlock() const { return m_frontMatterEnd; }
 
@@ -246,5 +247,7 @@ private:
     QString m_cachedMetricsFamily;
     int m_cachedMetricsSize = -1;
     qreal m_cachedDigitWidth = 0.0;
+    mutable QString m_cachedSpacerFamily;
+    mutable qreal m_cachedLineHeightRatio = 0.0;
     QTimer m_resizeTimer;
 };

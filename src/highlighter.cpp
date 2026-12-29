@@ -603,6 +603,19 @@ void MarkdownHighlighter::setMermaidRenderer(const QString &renderer) {
     }
 }
 
+int MarkdownHighlighter::spacerPixelSizeForHeight(int targetPx) const {
+    if (targetPx <= 1) return 1;
+    QFont f = document() ? document()->defaultFont() : QFont();
+    const QString family = f.family();
+    if (m_cachedSpacerFamily != family || m_cachedLineHeightRatio <= 0.0) {
+        f.setPixelSize(100);
+        const qreal lineH = QFontMetricsF(f).height();
+        m_cachedSpacerFamily = family;
+        m_cachedLineHeightRatio = (lineH > 50.0 && lineH < 250.0) ? (lineH / 100.0) : 1.25;
+    }
+    return qMax(1, int(std::round(double(targetPx) / m_cachedLineHeightRatio)));
+}
+
 MermaidHelper::ThemePalette MarkdownHighlighter::mermaidPalette() const {
     MermaidHelper::ThemePalette pal;
     pal.dark = m_darkTheme;
@@ -1749,7 +1762,7 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
                             const int hiddenLines = endNum - startNum;
                             const int spacerPx = qMax(24, dispH + 8 - qMin(dispH / 2, hiddenLines));
                             QTextCharFormat spacer;
-                            spacer.setProperty(QTextFormat::FontPixelSize, spacerPx);
+                            spacer.setProperty(QTextFormat::FontPixelSize, spacerPixelSizeForHeight(spacerPx));
                             spacer.setForeground(Qt::transparent);
                             spacer.setBackground(Qt::transparent);
                             setFormat(0, 1, spacer);
@@ -1920,7 +1933,7 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
             info->tableRow.cells = cellList;
 
             QTextCharFormat spacer;
-            spacer.setProperty(QTextFormat::FontPixelSize, rowHeight);
+            spacer.setProperty(QTextFormat::FontPixelSize, spacerPixelSizeForHeight(rowHeight));
             spacer.setForeground(Qt::transparent);
             spacer.setBackground(Qt::transparent);
             setFormat(0, 1, spacer);
@@ -1978,7 +1991,7 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
                 info->image.displayHeight = dispH;
 
                 QTextCharFormat spacer;
-                spacer.setProperty(QTextFormat::FontPixelSize, dispH + 8);
+                spacer.setProperty(QTextFormat::FontPixelSize, spacerPixelSizeForHeight(dispH + 8));
                 spacer.setForeground(Qt::transparent);
                 spacer.setBackground(Qt::transparent);
                 setFormat(0, 1, spacer);
