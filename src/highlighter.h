@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QColor>
+#include <QMap>
 #include <QPointer>
 #include <QQuickTextDocument>
 #include <QSyntaxHighlighter>
@@ -200,6 +201,9 @@ private:
     void ensureBucketsFresh() const;
     DecorationBuckets computeBuckets() const;
     void rehighlightTableAround(const QTextBlock &block);
+    void rehighlightMermaidBlocks();
+    void rehighlightImageBlocks();
+    void rehighlightWidthDependentBlocks();
     void refreshDocumentMeta();
     int spacerPixelSizeForHeight(int targetPx) const;
     MermaidHelper::ThemePalette mermaidPalette() const;
@@ -240,7 +244,8 @@ private:
     mutable bool m_decorationsDirty = true;
     bool m_decorationsQueued = false;
     bool m_rehighlightQueued = false;
-    QHash<int, PendingMargin> m_pendingMargins;
+    bool m_applyingMargins = false;
+    QMap<int, PendingMargin> m_pendingMargins;
     QHash<QString, QString> m_refLinks;
     int m_frontMatterEnd = -1;
     int m_metaDocRevision = -1;

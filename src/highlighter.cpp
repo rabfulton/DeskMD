@@ -271,27 +271,34 @@ int leadingIndentLevel(const QString &leadingWhitespace) {
 
 QString formatCellRichText(const QString &raw, const QColor &accent, const QColor &codeBg, const QColor &inlineCodeColor, const QColor &boldColor) {
     QString escaped = raw.toHtmlEscaped();
-    static const QRegularExpression boldItalicRe(QStringLiteral(R"(\*\*\*([^*]+)\*\*\*)"));
-    static const QRegularExpression boldRe(QStringLiteral(R"(\*\*([^*]+)\*\*)"));
-    static const QRegularExpression italicRe(QStringLiteral(R"(\*([^*]+)\*)"));
-    static const QRegularExpression strikeRe(QStringLiteral(R"(~~([^~]+)~~)"));
-    static const QRegularExpression codeRe(QStringLiteral(R"(`([^`]+)`)"));
-    static const QRegularExpression linkRe(QStringLiteral(R"(\[([^\]]+)\]\(([^)]+)\))"));
-
-    const QString codeStyle = inlineCodeColor.isValid()
-        ? QStringLiteral("font-family:monospace;background-color:%1;color:%2;").arg(codeBg.name(), inlineCodeColor.name())
-        : QStringLiteral("font-family:monospace;background-color:%1;").arg(codeBg.name());
-    escaped.replace(codeRe, QStringLiteral("<span style=\"%1\">&nbsp;\\1&nbsp;</span>").arg(codeStyle));
-    escaped.replace(linkRe, QStringLiteral("<a href=\"\\2\" style=\"color:%1;\">\\1</a>").arg(accent.name()));
-    if (boldColor.isValid()) {
-        escaped.replace(boldItalicRe, QStringLiteral("<b style=\"color:%1;\"><i>\\1</i></b>").arg(boldColor.name()));
-        escaped.replace(boldRe, QStringLiteral("<b style=\"color:%1;\">\\1</b>").arg(boldColor.name()));
-    } else {
-        escaped.replace(boldItalicRe, QStringLiteral("<b><i>\\1</i></b>"));
-        escaped.replace(boldRe, QStringLiteral("<b>\\1</b>"));
+    if (escaped.contains(QLatin1Char('`'))) {
+        static const QRegularExpression codeRe(QStringLiteral(R"(`([^`]+)`)"));
+        const QString codeStyle = inlineCodeColor.isValid()
+            ? QStringLiteral("font-family:monospace;background-color:%1;color:%2;").arg(codeBg.name(), inlineCodeColor.name())
+            : QStringLiteral("font-family:monospace;background-color:%1;").arg(codeBg.name());
+        escaped.replace(codeRe, QStringLiteral("<span style=\"%1\">&nbsp;\\1&nbsp;</span>").arg(codeStyle));
     }
-    escaped.replace(italicRe, QStringLiteral("<i>\\1</i>"));
-    escaped.replace(strikeRe, QStringLiteral("<s>\\1</s>"));
+    if (escaped.contains(QLatin1Char('['))) {
+        static const QRegularExpression linkRe(QStringLiteral(R"(\[([^\]]+)\]\(([^)]+)\))"));
+        escaped.replace(linkRe, QStringLiteral("<a href=\"\\2\" style=\"color:%1;\">\\1</a>").arg(accent.name()));
+    }
+    if (escaped.contains(QLatin1Char('*'))) {
+        static const QRegularExpression boldItalicRe(QStringLiteral(R"(\*\*\*([^*]+)\*\*\*)"));
+        static const QRegularExpression boldRe(QStringLiteral(R"(\*\*([^*]+)\*\*)"));
+        static const QRegularExpression italicRe(QStringLiteral(R"(\*([^*]+)\*)"));
+        if (boldColor.isValid()) {
+            escaped.replace(boldItalicRe, QStringLiteral("<b style=\"color:%1;\"><i>\\1</i></b>").arg(boldColor.name()));
+            escaped.replace(boldRe, QStringLiteral("<b style=\"color:%1;\">\\1</b>").arg(boldColor.name()));
+        } else {
+            escaped.replace(boldItalicRe, QStringLiteral("<b><i>\\1</i></b>"));
+            escaped.replace(boldRe, QStringLiteral("<b>\\1</b>"));
+        }
+        escaped.replace(italicRe, QStringLiteral("<i>\\1</i>"));
+    }
+    if (escaped.contains(QLatin1String("~~"))) {
+        static const QRegularExpression strikeRe(QStringLiteral(R"(~~([^~]+)~~)"));
+        escaped.replace(strikeRe, QStringLiteral("<s>\\1</s>"));
+    }
     return escaped;
 }
 }
@@ -312,19 +319,19 @@ MarkdownHighlighter::MarkdownHighlighter(QObject *parent) : QSyntaxHighlighter(p
     m_resizeTimer.setSingleShot(true);
     m_resizeTimer.setInterval(60);
     connect(&m_resizeTimer, &QTimer::timeout, this, [this] {
-        rehighlight();
+        rehighlightWidthDependentBlocks();
         scheduleDecorationsUpdate();
     });
     connect(&m_images, &ImageHelper::remoteImageReady, this, [this](const QString &) {
-        rehighlight();
+        rehighlightImageBlocks();
         scheduleDecorationsUpdate();
     });
     connect(&m_images, &ImageHelper::localImageChanged, this, [this] {
-        scheduleRehighlight();
+        QMetaObject::invokeMethod(this, &MarkdownHighlighter::rehighlightImageBlocks, Qt::QueuedConnection);
         scheduleDecorationsUpdate();
     });
     connect(&m_mermaid, &MermaidHelper::diagramReady, this, [this](const QString &) {
-        scheduleRehighlight();
+        QMetaObject::invokeMethod(this, &MarkdownHighlighter::rehighlightMermaidBlocks, Qt::QueuedConnection);
         scheduleDecorationsUpdate();
     });
 }
@@ -342,6 +349,10 @@ void MarkdownHighlighter::setTextDocument(QQuickTextDocument *document) {
     if (textDoc) {
         textDoc->installEventFilter(this);
         connect(textDoc, &QTextDocument::contentsChanged, this, [this, textDoc] {
+            if (m_applyingMargins) {
+                m_metaDocRevision = textDoc->revision();
+                return;
+            }
             if (!m_searchQuery.isEmpty()) updateSearchMatches(false);
             if (m_metaDocRevision == textDoc->revision()) return;
             const auto oldRefs = m_refLinks;
@@ -860,29 +871,39 @@ void MarkdownHighlighter::applyPendingMargins() {
     m_pendingMargins.clear();
 
     QTextDocument *doc = document();
+    QList<QPair<QTextBlock, PendingMargin>> updates;
+    updates.reserve(pending.size());
+    for (auto it = pending.constBegin(); it != pending.constEnd(); ++it) {
+        const auto block = doc->findBlockByNumber(it->blockNumber);
+        if (!block.isValid()) continue;
+        const QTextBlockFormat bf = block.blockFormat();
+        if (qAbs(bf.leftMargin() - it->leftMargin) < 0.5 && qAbs(bf.textIndent() - it->textIndent) < 0.5) {
+            continue;
+        }
+        updates.append({block, *it});
+    }
+    if (updates.isEmpty()) return;
+
+    m_applyingMargins = true;
     const bool hadUndo = doc->isUndoAvailable();
     if (!hadUndo) {
         doc->setUndoRedoEnabled(false);
     }
     QTextCursor cursor(doc);
     if (hadUndo) cursor.joinPreviousEditBlock();
-    for (auto it = pending.constBegin(); it != pending.constEnd(); ++it) {
-        const auto block = doc->findBlockByNumber(it->blockNumber);
-        if (!block.isValid()) continue;
-        QTextBlockFormat bf = block.blockFormat();
-        if (qAbs(bf.leftMargin() - it->leftMargin) < 0.5 && qAbs(bf.textIndent() - it->textIndent) < 0.5) {
-            continue;
-        }
-        bf.setLeftMargin(it->leftMargin);
-        bf.setTextIndent(it->textIndent);
-        cursor.setPosition(block.position());
+    else cursor.beginEditBlock();
+    for (const auto &entry : std::as_const(updates)) {
+        QTextBlockFormat bf = entry.first.blockFormat();
+        bf.setLeftMargin(entry.second.leftMargin);
+        bf.setTextIndent(entry.second.textIndent);
+        cursor.setPosition(entry.first.position());
         cursor.setBlockFormat(bf);
     }
-    if (hadUndo) {
-        cursor.endEditBlock();
-    } else {
+    cursor.endEditBlock();
+    if (!hadUndo) {
         doc->setUndoRedoEnabled(true);
     }
+    m_applyingMargins = false;
 }
 
 void MarkdownHighlighter::scheduleDecorationsUpdate() {
@@ -934,6 +955,37 @@ QVariantList MarkdownHighlighter::tasks() const { ensureBucketsFresh(); return m
 QVariantList MarkdownHighlighter::rules() const { ensureBucketsFresh(); return m_buckets.rules; }
 QVariantList MarkdownHighlighter::images() const { ensureBucketsFresh(); return m_buckets.images; }
 QVariantList MarkdownHighlighter::tableRows() const { ensureBucketsFresh(); return m_buckets.tableRows; }
+
+void MarkdownHighlighter::rehighlightMermaidBlocks() {
+    if (!document() || document()->characterCount() <= 1) return;
+    for (auto b = document()->begin(); b.isValid(); b = b.next()) {
+        const auto *info = data(b);
+        if (info && info->inMermaid) {
+            rehighlightBlock(b);
+        }
+    }
+}
+
+void MarkdownHighlighter::rehighlightImageBlocks() {
+    if (!document() || document()->characterCount() <= 1) return;
+    for (auto b = document()->begin(); b.isValid(); b = b.next()) {
+        const auto *info = data(b);
+        if ((info && (info->inTable || info->decoration == QLatin1String("image")))
+            || b.text().contains(QLatin1String("!["))) {
+            rehighlightBlock(b);
+        }
+    }
+}
+
+void MarkdownHighlighter::rehighlightWidthDependentBlocks() {
+    if (!document() || document()->characterCount() <= 1) return;
+    for (auto b = document()->begin(); b.isValid(); b = b.next()) {
+        const auto *info = data(b);
+        if (info && (info->inTable || info->inMermaid || info->decoration == QLatin1String("image"))) {
+            rehighlightBlock(b);
+        }
+    }
+}
 
 void MarkdownHighlighter::rehighlightTableAround(const QTextBlock &block) {
     if (!block.isValid()) return;

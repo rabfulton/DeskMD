@@ -313,6 +313,41 @@ Rectangle {
                         bottomPadding: 40
                         background: null
 
+                        // Explicit cursor delegate avoids Qt 6's chunked QQuickTextNode bug where the
+                        // built-in caret stops painting in long scrolled documents, and guarantees contrast.
+                        cursorDelegate: Rectangle {
+                            id: editorCursor
+                            z: 4
+                            width: 2
+                            radius: 0.5
+                            color: root.theme.text
+                            visible: editor.cursorVisible && editor.activeFocus && editor.selectionStart === editor.selectionEnd
+
+                            function resetBlink() {
+                                opacity = 1
+                                if (visible && Qt.styleHints.cursorFlashTime > 0) cursorBlink.restart()
+                                else cursorBlink.stop()
+                            }
+
+                            onVisibleChanged: resetBlink()
+
+                            SequentialAnimation {
+                                id: cursorBlink
+                                loops: Animation.Infinite
+                                running: editorCursor.visible && Qt.styleHints.cursorFlashTime > 0
+                                PauseAnimation { duration: Math.max(200, Math.round(Qt.styleHints.cursorFlashTime / 2)) }
+                                PropertyAction { target: editorCursor; property: "opacity"; value: 0 }
+                                PauseAnimation { duration: Math.max(200, Math.round(Qt.styleHints.cursorFlashTime / 2)) }
+                                PropertyAction { target: editorCursor; property: "opacity"; value: 1 }
+                            }
+
+                            Connections {
+                                target: editor
+                                function onCursorPositionChanged() { editorCursor.resetBlink() }
+                                function onCursorRectangleChanged() { editorCursor.resetBlink() }
+                            }
+                        }
+
                         TapHandler {
                             acceptedButtons: Qt.RightButton
                             onTapped: function(eventPoint) {
@@ -857,48 +892,6 @@ Rectangle {
                             }
                         }
 
-                        Component {
-                            id: tableTextCellComponent
-                            Text {
-                                id: txtCellRoot
-                                readonly property var cellData: parent ? parent.cellData : ({})
-                                readonly property int rowPosition: parent ? parent.rowPosition : 0
-                                readonly property bool isHeader: parent ? parent.isHeader : false
-                                anchors.fill: parent
-                                anchors.leftMargin: 8
-                                anchors.rightMargin: 8
-                                anchors.topMargin: 4
-                                anchors.bottomMargin: 4
-                                verticalAlignment: Text.AlignVCenter
-                                horizontalAlignment: txtCellRoot.cellData.align === "center" ? Text.AlignHCenter
-                                    : txtCellRoot.cellData.align === "right" ? Text.AlignRight : Text.AlignLeft
-                                textFormat: Text.RichText
-                                text: txtCellRoot.cellData.html || ""
-                                color: root.theme.text
-                                font.family: editor.font.family
-                                font.pixelSize: Math.max(12, editor.font.pixelSize - 1)
-                                font.bold: txtCellRoot.isHeader
-                                wrapMode: Text.Wrap
-                                onLinkActivated: function(link) {
-                                    root.openLink(link)
-                                }
-
-                                MouseArea {
-                                    anchors.fill: parent
-                                    acceptedButtons: Qt.LeftButton
-                                    propagateComposedEvents: true
-                                    onClicked: function(mouse) {
-                                        if (parent.linkAt(mouse.x, mouse.y) !== "") {
-                                            mouse.accepted = false
-                                            return
-                                        }
-                                        editor.cursorPosition = txtCellRoot.rowPosition + txtCellRoot.cellData.offset
-                                        editor.forceActiveFocus()
-                                    }
-                                }
-                            }
-                        }
-
                         Repeater {
                             model: renderer.tableRows
                             delegate: Loader {
@@ -943,13 +936,48 @@ Rectangle {
                                                     color: root.theme.border
                                                 }
 
+                                                Text {
+                                                    visible: cellItem.modelData.kind !== "image"
+                                                    anchors.fill: parent
+                                                    anchors.leftMargin: 8
+                                                    anchors.rightMargin: 8
+                                                    anchors.topMargin: 4
+                                                    anchors.bottomMargin: 4
+                                                    verticalAlignment: Text.AlignVCenter
+                                                    horizontalAlignment: cellItem.modelData.align === "center" ? Text.AlignHCenter
+                                                        : cellItem.modelData.align === "right" ? Text.AlignRight : Text.AlignLeft
+                                                    textFormat: Text.RichText
+                                                    text: visible ? (cellItem.modelData.html || "") : ""
+                                                    color: root.theme.text
+                                                    font.family: editor.font.family
+                                                    font.pixelSize: Math.max(12, editor.font.pixelSize - 1)
+                                                    font.bold: tableRowLoader.modelData.isHeader || false
+                                                    wrapMode: Text.Wrap
+                                                    onLinkActivated: function(link) {
+                                                        root.openLink(link)
+                                                    }
+
+                                                    MouseArea {
+                                                        anchors.fill: parent
+                                                        acceptedButtons: Qt.LeftButton
+                                                        propagateComposedEvents: true
+                                                        onClicked: function(mouse) {
+                                                            if (parent.linkAt(mouse.x, mouse.y) !== "") {
+                                                                mouse.accepted = false
+                                                                return
+                                                            }
+                                                            editor.cursorPosition = tableRowLoader.modelData.position + cellItem.modelData.offset
+                                                            editor.forceActiveFocus()
+                                                        }
+                                                    }
+                                                }
+
                                                 Loader {
                                                     anchors.fill: parent
+                                                    active: cellItem.modelData.kind === "image"
                                                     readonly property var cellData: cellItem.modelData
                                                     readonly property int rowPosition: tableRowLoader.modelData.position
-                                                    readonly property bool isHeader: tableRowLoader.modelData.isHeader || false
-                                                    sourceComponent: cellItem.modelData.kind === "image"
-                                                        ? tableImageCellComponent : tableTextCellComponent
+                                                    sourceComponent: tableImageCellComponent
                                                 }
                                             }
                                         }

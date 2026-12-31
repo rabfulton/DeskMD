@@ -1789,6 +1789,112 @@ private slots:
         write(md, "# Gallery Updated\n\n![Pic](shots/pic.png)\n\nEnd\n");
         QTRY_COMPARE_WITH_TIMEOUT(sampleImageCenter(), QColor("#0000ff"), 3000);
     }
+
+    void cursorStaysVisibleAtBottomOfLongDocument() {
+        QTemporaryDir dir;
+        const QString md = dir.filePath("long_plan.md");
+        QString body = "# Long Document\n\n";
+        for (int i = 0; i < 160; ++i) {
+            body += QStringLiteral("- **Item %1:** A realistic bullet paragraph with enough words to wrap across multiple lines in the editor column.\n").arg(i);
+        }
+        body += "\n- **Open question:** final line at the bottom of the document\n";
+        write(md, body.toUtf8());
+
+        AppSettings settings;
+        settings.setNotesDirectory(dir.filePath("Notes"));
+        settings.setThemeMode(QStringLiteral("dark"));
+        settings.setFontSize(22);
+        NoteStore notes;
+        QVERIFY(notes.initialize(settings.notesDirectory(), {md}));
+        Keybindings keys(dir.filePath("shortcuts.ini"));
+
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("Settings", &settings);
+        engine.rootContext()->setContextProperty("Notes", &notes);
+        engine.rootContext()->setContextProperty("Keybindings", &keys);
+        engine.rootContext()->setContextProperty("AppVersion", "test");
+        engine.load(QUrl("qrc:/qml/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        auto *editor = window->findChild<QQuickItem *>("noteEditor");
+        auto *flick = window->findChild<QQuickItem *>("editorFlick");
+        QVERIFY(window && editor && flick);
+        window->resize(1080, 720);
+        window->requestActivate();
+        QCoreApplication::processEvents();
+        QTRY_VERIFY_WITH_TIMEOUT(editor->height() > 6000, 3000);
+
+        // Render initial frame at the top (cursor at position 0), then scroll to bottom and render.
+        window->grabWindow();
+        const double maxY = flick->property("contentHeight").toDouble() - flick->height();
+        QVERIFY(maxY > 5000);
+        flick->setProperty("contentY", maxY);
+        QCoreApplication::processEvents();
+        window->grabWindow();
+
+        // Click into the document at the bottom (empty trailing line) so no glyph pixels overlap the caret.
+        editor->forceActiveFocus();
+        editor->setProperty("cursorPosition", editor->property("length").toInt());
+        QCoreApplication::processEvents();
+
+        auto hasExpectedCaret = [&]() -> bool {
+            const QRectF cr = editor->property("cursorRectangle").toRectF();
+            const QPointF scenePos = editor->mapToScene(QPointF(cr.x(), cr.y()));
+            const QImage grab = window->grabWindow();
+            const int cx = int(std::round(scenePos.x()));
+            const int cy = int(std::round(scenePos.y() + cr.height() / 2.0));
+            const QColor expected(QStringLiteral("#d4dae4"));
+            for (int dx = -1; dx <= 2; ++dx) {
+                if (grab.rect().contains(cx + dx, cy) && grab.pixelColor(cx + dx, cy) == expected) {
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        QVERIFY2(hasExpectedCaret(), "Caret was not visibly painted after scrolling to bottom and placing cursor");
+
+        // Typing at the bottom keeps the caret visible immediately.
+        QKeyEvent press(QEvent::KeyPress, Qt::Key_A, Qt::NoModifier, QStringLiteral("a"));
+        QKeyEvent release(QEvent::KeyRelease, Qt::Key_A, Qt::NoModifier, QStringLiteral("a"));
+        QCoreApplication::sendEvent(window, &press);
+        QCoreApplication::sendEvent(window, &release);
+        QCoreApplication::processEvents();
+        QVERIFY2(hasExpectedCaret(), "Caret disappeared after typing at the bottom of a long document");
+    }
+
+    void listMarginsBatchIntoSingleDocumentUpdate() {
+        QString source = "# Many Lists\n\n";
+        for (int i = 0; i < 120; ++i) {
+            source += QStringLiteral("- Bullet number %1 with **bold** text\n").arg(i);
+        }
+
+        QTextDocument doc;
+        doc.setTextWidth(720);
+        QFont f = doc.defaultFont();
+        f.setPixelSize(16);
+        doc.setDefaultFont(f);
+
+        int contentsChangedCount = 0;
+        QObject::connect(&doc, &QTextDocument::contentsChanged, [&] { ++contentsChangedCount; });
+
+        MarkdownHighlighter hl;
+        hl.setFontSize(16);
+        hl.setEditorWidth(720);
+        hl.setDocument(&doc);
+
+        doc.setPlainText(source);
+        hl.rehighlight();
+        contentsChangedCount = 0;
+        QCoreApplication::processEvents();
+
+        // All 120 list margin updates must batch into a single document edit block (not 120 separate signals).
+        QCOMPARE(contentsChangedCount, 1);
+        QVERIFY(!doc.isUndoAvailable());
+        QVERIFY(doc.findBlockByNumber(2).blockFormat().leftMargin() >= 18.0);
+        QVERIFY(doc.findBlockByNumber(121).blockFormat().leftMargin() >= 18.0);
+    }
 };
 
 QTEST_MAIN(BackendTest)
